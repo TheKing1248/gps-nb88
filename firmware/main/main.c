@@ -34,7 +34,7 @@
 #include "dados.h"
 #include "esp_partition.h"
 
-#define VERSAO "5.20"
+#define VERSAO "5.21"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -257,6 +257,7 @@ static gps_t gps_ler(void) {
     return g;
 }
 static ceu_t ceu_ler(void) { portENTER_CRITICAL(&trava); ceu_t c = ceu; portEXIT_CRITICAL(&trava); return c; }
+static int luz_nivel = 1, luz_qual; // lanterna: forca (0 a 3) e qual luz (0 branca, 1 ultravioleta)
 static int fuso = -3, formato = 1; // horas do UTC; 0 graus, 1 graus min, 2 graus min seg
 static double graus(const char *v, const char *h) {
     double x = atof(v), g = trunc(x / 100); // em double: lixo na serial nao estoura
@@ -528,12 +529,15 @@ static void ajuste_salvar(const char *nome, int v);
 // salto (na hora em que o cabo entra) e desconta enquanto carrega; o numero mostrado anda devagar.
 static int bat_delta = 150; // mV a descontar enquanto carrega
 static int bateria_pct(void) {
-    static int mostrado = -1, tinha_cabo = -1, v_sem;
+    static int mostrado = -1, tinha_cabo = -1, v_sem, espera;
     static int64_t passo, lido;
     int64_t agora = esp_timer_get_time();
     if (mostrado >= 0 && agora - lido < 900000) return mostrado; // no maximo uma leitura por segundo
+    int parado = mostrado >= 0 && agora - lido > 60000000; // ninguem perguntou por um minuto: o numero envelheceu
+    int v = bateria_volts(), p0 = p0_ler();
+    if (!p0 && mostrado < 0) return pct_da_tensao(v); // expansor nao respondeu: nao parte de um valor errado
     lido = agora;
-    int v = bateria_volts(), p0 = p0_ler(), tem_cabo = (p0 & 0x80) != 0, carga = (p0 & 0xC0) == 0x80;
+    int tem_cabo = (p0 & 0x80) != 0, carga = (p0 & 0xC0) == 0x80;
     if (tinha_cabo == 0 && tem_cabo && carga && v_sem > 3000) { // o cabo acabou de entrar: mede o salto
         int salto = v - v_sem;
         if (salto >= 30 && salto <= 500) {
@@ -542,14 +546,18 @@ static int bateria_pct(void) {
             bat_delta = novo;
         }
     }
-    if (!tem_cabo) v_sem = v;
-    tinha_cabo = tem_cabo;
-    int alvo = tem_cabo && !carga ? 100 : pct_da_tensao(carga ? v - bat_delta : v); // cabo sem carregar = cheia
-    if (mostrado < 0) { mostrado = alvo; passo = agora; return mostrado; }
-    if (agora - passo >= (carga ? 20000000 : 10000000)) { // 1% de cada vez
+    if (!tem_cabo) { v_sem = v; espera = 0; tinha_cabo = 0; }
+    else if (carga || ++espera >= 5) tinha_cabo = 1; // o aviso de "carregando" pode demorar um instante
+    // perto do fim da carga a corrente cai e o salto some: o desconto vai a zero em 4,2 V
+    int desconto = !carga ? 0 : v >= 4200 ? 0 : v <= 3800 ? bat_delta : bat_delta * (4200 - v) / 400;
+    int alvo = tem_cabo && !carga ? 100 : pct_da_tensao(v - desconto); // cabo sem carregar = cheia
+    if (mostrado < 0 || parado) { mostrado = alvo; passo = agora; return mostrado; }
+    int64_t periodo = carga ? 20000000 : 10000000; // 1% por periodo
+    int n = (int)((agora - passo) / periodo);
+    if (n > 0) {
         passo = agora;
-        if (alvo > mostrado) mostrado++;
-        else if (alvo < mostrado && !carga) mostrado--; // carregando, o numero nao desce
+        if (alvo > mostrado) mostrado = alvo - mostrado > n ? mostrado + n : alvo;
+        else if (alvo < mostrado && !carga) mostrado = mostrado - alvo > n ? mostrado - n : alvo; // carregando, o numero nao desce
     }
     return mostrado;
 }
@@ -1062,6 +1070,8 @@ static void pontos_abrir(void) {
     if (!nvs_get_i32(h, "cor", &aj) && aj >= 0 && aj <= 3) destaque = aj;
     if (!nvs_get_i32(h, "batfator", &aj) && aj >= 1200 && aj <= 3000) bat_fator = aj;
     if (!nvs_get_i32(h, "batdelta", &aj) && aj >= 30 && aj <= 500) bat_delta = aj;
+    if (!nvs_get_i32(h, "luznivel", &aj) && aj >= 0 && aj <= 3) luz_nivel = aj;
+    if (!nvs_get_i32(h, "luzqual", &aj) && aj >= 0 && aj <= 1) luz_qual = aj;
     if (!nvs_get_i32(h, "termica", &aj) && aj >= 0 && aj <= 5) termica = aj;
     if (!nvs_get_i32(h, "lcdoff", &aj) && aj >= 0 && aj <= 1) lcd_modo = aj;
     if (!nvs_get_i32(h, "apaga", &aj) && aj >= 0 && aj <= 5) apaga = aj;
@@ -1429,7 +1439,7 @@ static void tela_versao(void) { // "sobre o aparelho"
             gps_t g = gps_ler();
             char l[22][48]; int n = 0;
             #define L(...) snprintf(l[n++], 48, __VA_ARGS__)
-            L("LANDMETER ZL190 PLUS"); L("PLACA NB-88_MB V2.2");
+            L("CUSTOM FIRMWARE LANDMETER ZL190 PLUS"); L("PLACA NB-88_MB V2.2");
             L("VERSÃO " VERSAO "  " __DATE__);
             L("ESP32-S3  2 NÚCLEOS 240 MHZ");
             L("USO DO PROCESSADOR: %d%% E %d%%", uso[0], uso[1]);
@@ -1543,8 +1553,7 @@ static void tela_atualizar(void) {
 }
 static void tela_luz(void) {
     static const int niveis[] = {10, 30, 60, 100};
-    static int qual; // 0 branca, 1 ultravioleta
-    int ligado = 0, nivel = 1;
+    int ligado = 0, nivel = luz_nivel, qual = luz_qual; // como ficou da ultima vez
     ret(0, 0, 240, 320, PRETO);
     for (;;) {
         barra();
@@ -1559,7 +1568,12 @@ static void tela_luz(void) {
         linha_txt(296, BRANCO, "VOLTAR: SAIR");
         int m;
         { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
-        if (e(m, VOLTAR)) { luz(0, 0); luz(1, 0); return; }
+        if (e(m, VOLTAR)) {
+            luz(0, 0); luz(1, 0);
+            if (nivel != luz_nivel) { luz_nivel = nivel; ajuste_salvar("luznivel", nivel); } // grava so ao sair e so se mudou
+            if (qual != luz_qual) { luz_qual = qual; ajuste_salvar("luzqual", qual); }
+            return;
+        }
         if (e(m, DIR) || e(m, ESQ)) { luz(qual, 0); qual = !qual; }
         if (m == mapa[OK]) ligado = !ligado;
         if (m == mapa[CIMA] && nivel < 3) nivel++;
@@ -2295,8 +2309,9 @@ static void centrado(int y, const char *s, int esc, uint16_t cor) {
 }
 static void abertura_desenhar(const char *titulo, char info[][40], int n) {
     ret(0, 0, 240, 320, PRETO);
+    centrado(8, "CUSTOM FIRMWARE", 2, AMARELO);
     // estrelas
-    static const uint8_t ceu[][2] = {{18, 22}, {52, 48}, {203, 18}, {221, 70}, {30, 112}, {190, 158}, {14, 170}, {160, 34}, {94, 14}};
+    static const uint8_t ceu[][2] = {{14, 30}, {52, 48}, {226, 34}, {221, 70}, {30, 112}, {190, 158}, {14, 170}, {160, 36}, {94, 34}};
     for (int i = 0; i < 9; i++) ret(ceu[i][0], ceu[i][1], 2, 2, BRANCO);
     // globo com meridianos e paralelos
     elipse(120, 96, 52, 52, 0, VERDE);
@@ -2414,7 +2429,7 @@ static int confirmar(const char *titulo, const char *l1, const char *l2) { // DI
 // apaga os itens gravados; teclas e calibracao da bateria sao do aparelho e ficam
 static int apagar_gravados(int tudo) {
     static const char *const chaves[] = {
-        "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", "passo", "preco", // ajustes
+        "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", "passo", "preco", "luznivel", "luzqual", // ajustes
         "pontos", "nomes", "figuras", "areas", "lista", "nlista", "senhatxt", "redessid", "redesenha", "registros",
         "partidas", "falhas", "ultfalha", "senhawifi", "ultnet"};
     int n = tudo ? sizeof chaves / sizeof *chaves : 13;
@@ -2484,13 +2499,138 @@ static int grupo_navegar(void) { // 0 se saiu pela engrenagem na tela da posicao
         else if (!tela_gps(1)) return 0;
     }
 }
+/* ---------- extras: calendario, sol e lua ---------- */
+static int bissexto(int a) { return (a % 4 == 0 && a % 100 != 0) || a % 400 == 0; }
+static int dias_do_mes(int m, int a) {
+    static const int dm[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return dm[m - 1] + (m == 2 && bissexto(a));
+}
+static int dia_da_semana(int d, int m, int a) { // 0 = domingo
+    static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (m < 3) a--;
+    return (a + a / 4 - a / 100 + a / 400 + t[m - 1] + d) % 7;
+}
+static void tela_calendario(void) {
+    static const char *const MES[] = {"JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO",
+                                      "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"};
+    gps_t g = gps_ler();
+    int tem = g.d >= 1 && g.mes >= 1 && g.mes <= 12; // a data vem do GPS
+    int m = tem ? g.mes : 1, a = tem ? 2000 + g.ano : 2027, desenhar = 1;
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        if (desenhar) {
+            desenhar = 0;
+            barra();
+            cabecalho("%s %d", MES[m - 1], a);
+            ret(0, 50, 240, 220, PRETO);
+            for (int c = 0; c < 7; c++) { char l[2] = {"DSTQQSS"[c], 0}; texto(14 + c * 34, 56, l, 2, c ? AMARELO : VERMELHO, PRETO); }
+            int col = dia_da_semana(1, m, a), lin = 0, n = dias_do_mes(m, a);
+            for (int d = 1; d <= n; d++) {
+                char t[12]; snprintf(t, sizeof t, "%2d", d);
+                int x = 3 + col * 34, y = 86 + lin * 30;
+                if (tem && d == g.d && m == g.mes && a == 2000 + g.ano) { // hoje
+                    ret(x, y - 4, 32, 28, VERDE);
+                    texto(x + 4, y, t, 2, sobre(), pintar(VERDE));
+                } else texto(x + 4, y, t, 2, col ? BRANCO : VERMELHO, PRETO);
+                if (++col == 7) { col = 0; lin++; }
+            }
+            ret(0, 274, 240, 10, PRETO);
+            texto(6, 274, tem ? "ESQ/DIR: MÊS      CIMA/BAIXO: ANO" : "SEM A DATA DO GPS: HOJE NÃO APARECE", 1, BRANCO, PRETO);
+            texto(6, 298, "OK: HOJE             VOLTAR: SAIR", 1, BRANCO, PRETO);
+        }
+        int k;
+        { int t_ = 0; do { vTaskDelay(20); k = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!k); }
+        if (e(k, VOLTAR)) return;
+        desenhar = 1;
+        if (e(k, DIR)) { if (m < 12) m++; else if (a < 2099) { m = 1; a++; } }
+        else if (e(k, ESQ)) { if (m > 1) m--; else if (a > 2000) { m = 12; a--; } }
+        else if (k == mapa[CIMA]) a++;
+        else if (k == mapa[BAIXO]) a--;
+        else if (k == mapa[OK]) { g = gps_ler(); tem = g.d >= 1 && g.mes >= 1 && g.mes <= 12; if (tem) { m = g.mes; a = 2000 + g.ano; } }
+        else desenhar = 0;
+        if (a < 2000) a = 2000;
+        if (a > 2099) a = 2099;
+    }
+}
+// hora local (em horas, 0 a 24) em que o sol nasce (nascer = 1) ou se poe; -1 se nao acontece nesse dia
+static double sol_hora(int dia_ano, double lat, double lon, int nascer) {
+    double lh = lon / 15, t = dia_ano + ((nascer ? 6 : 18) - lh) / 24;
+    double M = 0.9856 * t - 3.289;
+    double L = fmod(M + 1.916 * sin(M * RAD) + 0.020 * sin(2 * M * RAD) + 282.634 + 720, 360);
+    double ra = fmod(atan(0.91764 * tan(L * RAD)) / RAD + 360, 360);
+    ra = (ra + floor(L / 90) * 90 - floor(ra / 90) * 90) / 15;
+    double sd = 0.39782 * sin(L * RAD), cd = cos(asin(sd));
+    double ch = (cos(90.833 * RAD) - sd * sin(lat * RAD)) / (cd * cos(lat * RAD));
+    if (ch > 1 || ch < -1) return -1;
+    double H = (nascer ? 360 - acos(ch) / RAD : acos(ch) / RAD) / 15;
+    double ut = H + ra - 0.06571 * t - 6.622 - lh;
+    return fmod(ut + fuso + 48, 24);
+}
+static void tela_sol_lua(void) {
+    static const char *const FASE[] = {"NOVA", "CRESCENTE", "QUARTO CRESCENTE", "GIBOSA CRESCENTE",
+                                       "CHEIA", "GIBOSA MINGUANTE", "QUARTO MINGUANTE", "MINGUANTE"};
+    int antes = -1;
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        barra();
+        cabecalho("SOL E LUA");
+        gps_t g = gps_ler();
+        int tem_data = g.d >= 1 && g.mes >= 1 && g.mes <= 12, tem_pos = g.lat != 0 || g.lon != 0;
+        if (tem_data != antes) { antes = tem_data; ret(0, 50, 240, 244, PRETO); } // a data chegou: limpa o aviso
+        if (!tem_data) {
+            linha_txt(120, BRANCO, "AGUARDANDO A DATA");
+            linha_txt(144, BRANCO, "DO GPS...");
+        } else {
+            int a = 2000 + g.ano, dia_ano = g.d;
+            for (int m = 1; m < g.mes; m++) dia_ano += dias_do_mes(m, a);
+            linha_txt(56, AMARELO, "SOL  %02d/%02d/%04d", g.d, g.mes, a);
+            if (!tem_pos) {
+                linha_txt(80, BRANCO, "SEM POSIÇÃO AINDA");
+                linha_txt(104, BRANCO, ""); linha_txt(128, BRANCO, "");
+            } else {
+                double n = sol_hora(dia_ano, g.lat, g.lon, 1), p = sol_hora(dia_ano, g.lat, g.lon, 0);
+                if (n < 0 || p < 0) { linha_txt(80, BRANCO, "NÃO NASCE OU NÃO"); linha_txt(104, BRANCO, "SE PÕE HOJE"); linha_txt(128, BRANCO, ""); }
+                else {
+                    int nm = (int)(n * 60 + 0.5) % 1440, pm = (int)(p * 60 + 0.5) % 1440, dur = (pm - nm + 1440) % 1440;
+                    linha_txt(80, BRANCO, "NASCE  %02d:%02d", nm / 60, nm % 60);
+                    linha_txt(104, BRANCO, "SE PÕE %02d:%02d", pm / 60, pm % 60);
+                    linha_txt(128, BRANCO, "DIA DE %dH %02dMIN", dur / 60, dur % 60);
+                }
+            }
+            // lua: dias desde a lua nova de 06/01/2000 18:14 UTC
+            int a2 = a, m2 = g.mes;
+            if (m2 < 3) { a2--; m2 += 12; }
+            double dj = 365.0 * a2 + a2 / 4 - a2 / 100 + a2 / 400 + (153 * (m2 - 3) + 2) / 5 + g.d + 1721118.5 + (g.h - fuso + g.min / 60.0) / 24;
+            double idade = fmod(dj - 2451550.26, 29.530588853);
+            if (idade < 0) idade += 29.530588853;
+            double ang = idade / 29.530588853 * 6.283185307, luz_pct = (1 - cos(ang)) * 50;
+            linha_txt(164, AMARELO, "LUA");
+            linha_txt(188, BRANCO, "%s", FASE[(int)(idade / 29.530588853 * 8 + 0.5) % 8]);
+            linha_txt(212, BRANCO, "ILUMINADA %.0f%%", luz_pct);
+            linha_txt(236, BRANCO, "IDADE %.0f DIAS", idade);
+            // desenho: no hemisferio sul a parte clara fica do outro lado
+            int cx = 204, cy = 276, r = 18, sul = g.lat < 0;
+            for (int y = -r; y <= r; y++) {
+                int w = (int)sqrt((double)(r * r - y * y)), corte = (int)lround(w * cos(ang));
+                int x0 = ang < 3.141592654 ? corte : -w, x1 = ang < 3.141592654 ? w : -corte; // trecho claro
+                if (sul) { int t = x0; x0 = -x1; x1 = -t; }
+                ret(cx - w, cy + y, 2 * w + 1, 1, tema ? 0x8410 : 0x4208);
+                if (x1 > x0) ret(cx + x0, cy + y, x1 - x0 + 1, 1, 0xFFE1); // amarelo que o tema claro nao troca
+            }
+        }
+        linha_txt(296, BRANCO, "VOLTAR: SAIR");
+        int k = 0;
+        for (int t = 0; t < 1500 && !k; t++) { vTaskDelay(20); k = ler_tecla(); if (t % 50 == 49) barra(); } // refaz a cada 30 s
+        if (e(k, VOLTAR)) return;
+    }
+}
 static void grupo_extras(void) {
-    static const char *nome[] = {"LANTERNA", "COBRINHA"};
+    static const char *nome[] = {"LANTERNA", "CALENDÁRIO", "SOL E LUA", "COBRINHA"};
     int sel = 0;
     for (;;) {
-        int r = menu_escolher("EXTRAS", nome, 2, &sel);
+        int r = menu_escolher("EXTRAS", nome, 4, &sel);
         if (r < 0) return;
-        if (r == 0) tela_luz(); else cobrinha();
+        if (r == 0) tela_luz(); else if (r == 1) tela_calendario(); else if (r == 2) tela_sol_lua(); else cobrinha();
     }
 }
 void app_main(void) {

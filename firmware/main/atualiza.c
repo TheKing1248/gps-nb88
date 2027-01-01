@@ -71,7 +71,7 @@ static const char PAGINA[] =
     "button.n{background:none;color:var(--t);border:1px solid var(--b)}"
     "input{width:100%;padding:12px;margin-top:10px;border:1px solid var(--b);border-radius:10px;background:var(--f);color:var(--t);font-size:16px}"
     "progress{width:100%;margin-top:10px;accent-color:var(--v)}p{margin:8px 0 0}</style>"
-    "<header><h1>GPS LandMeter</h1><div id=ver></div></header><main>"
+    "<header><h1>Custom Firmware LandMeter ZL190 Plus</h1><div id=ver></div></header><main>"
     "<section><h2>Meus dados</h2>"
     "<a class=i href=/pontos.csv>Pontos (planilha)</a><a class=i href=/areas.csv>Áreas (planilha)</a>"
     "<a class=i href=/pontos.kml>Mapa (Google Earth)</a><a class=i href=/sha256.txt>Códigos de conferência</a></section>"
