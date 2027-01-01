@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.10)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.11)
 
 ## Botões
 
@@ -82,7 +82,7 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.10 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.11 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
@@ -104,4 +104,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.10 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.11 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
