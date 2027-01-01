@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.6)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.8)
 
 ## Botões
 
@@ -25,17 +25,39 @@ Ao terminar uma medição: **OK salva**, **Direita apaga**, **Voltar continua me
 
 ## MENU (engrenagem)
 
-Meus dados, Modo USB, Cobrinha, Ajustes, Diagnóstico, Sobre, Lanterna, Wi-Fi, Baixar da internet, Desligar.
+| Grupo | O que tem |
+|---|---|
+| Meus dados | Pontos, áreas andando, áreas por cantos, memória |
+| Conexões | Wi-Fi (celular), Baixar da internet, Modo USB |
+| Ajustes | Tela, GPS e medidas, Som, Energia, Sistema |
+| Aparelho | Sobre, Diagnóstico, Verificar memória, Restauração |
+| Extras | Lanterna, Cobrinha |
+| Desligar | |
 
 ## Ajustes
 
-Brilho, formato das coordenadas, fuso, refazer teclas, bateria (porcento, milivolt ou oculta), tema, cor, sobre,
-ponto a cada (metros), verificar memória, som, testar som, apaga tela (tempo), senha do Wi-Fi,
-proteção térmica, calibrar bateria, depois do tempo (só a luz ou desligar o LCD).
+- **Tela:** brilho, tema, cor, apaga tela, depois do tempo.
+- **GPS e medidas:** formato das coordenadas, fuso, ponto a cada (metros).
+- **Som:** ligar e testar.
+- **Energia:** como mostrar a bateria, calibrar, proteção térmica.
+- **Sistema:** refazer teclas, senha do Wi-Fi.
+
+No Wi-Fi e no Baixar da internet, **Voltar** volta ao menu sem reiniciar.
+
+## Restauração
+
+MENU > Aparelho > Restauração, ou **ligar segurando Baixo**.
+
+- **Reiniciar:** não apaga nada.
+- **Ajustes de fábrica:** mantém pontos e áreas.
+- **Apagar tudo:** pontos, áreas, ajustes, senha e rede. Pede duas confirmações.
+- **Firmware de fábrica:** volta à versão antiga gravada pelo fio.
+
+Teclas e calibração da bateria nunca são apagadas.
 
 ## Atualizar pelo Wi-Fi
 
-1. MENU > WI-FI.
+1. MENU > Conexões > Wi-Fi.
 2. No celular, entre na rede **LandMeter-GPS** com a senha que aparece na tela.
 3. Abra **192.168.4.1**, escolha o arquivo `.bin` e envie.
 4. Quando a tela voltar, **aperte uma tecla**. Sem isso, a versão anterior volta.
@@ -44,8 +66,9 @@ Na mesma página dá para baixar pontos, áreas e o mapa (KML), e trocar a senha
 
 ## Atualizar direto do GitHub
 
-1. Uma vez só: MENU > WI-FI, abra 192.168.4.1 e salve o nome e a senha da sua rede (2,4 GHz).
-2. MENU > BAIXAR DA INTERNET. Ele só instala se a versão for mais nova. Voltar cancela.
+1. Uma vez só: MENU > Conexões > Wi-Fi, abra 192.168.4.1 e salve o nome e a senha da sua rede (2,4 GHz).
+2. MENU > Conexões > Baixar da internet. A tela mostra a rede, o IP, o sinal, cada passo e o quanto já baixou.
+   Só instala se a versão for mais nova. Voltar cancela.
 3. Quando a tela voltar, aperte uma tecla.
 
 Nos dois caminhos o GPS confere o SHA-256 e a assinatura antes de instalar; arquivo corrompido é recusado.
@@ -56,18 +79,24 @@ A senha da rede fica guardada no aparelho sem criptografia.
 No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atualizar GPS.bat`; precisa do Python 3).
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
-- **Cabo:** no GPS, MENU > MODO USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.6 ou mais novo e **ainda não foi testado no aparelho**.
+- **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
+- O cabo precisa do firmware 5.8 ou mais novo e **ainda não foi testado no aparelho**.
+
+## Diagnóstico (para pedir melhorias)
+
+- Quando notar um problema, abra MENU > Aparelho > **Diagnóstico** e aperte **OK**: fica um registro daquele momento.
+- Pegue o arquivo pela página do Wi-Fi ("Diagnóstico do aparelho"), pelo aplicativo, ou como `DIAG.TXT` no Modo USB.
+- Ele não leva coordenadas nem senhas.
 
 ## Bateria
 
 - No cabo e desligado aparece a bateria. Um toque em Ligar mostra a porcentagem; segurar liga.
-- **Calibrar:** carregue até encher, tire do cabo, Ajustes > Calibrar bateria > OK.
+- **Calibrar:** carregue até encher, tire do cabo, Ajustes > Energia > Calibrar bateria > OK.
 
 ## Editar a lista de nomes
 
-MENU > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha, até 30), salve, ejete e aperte Voltar.
+MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha, até 30), salve, ejete e aperte Voltar.
 
 ## Ainda não testado no aparelho
 
-A versão 5.6 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.8 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
