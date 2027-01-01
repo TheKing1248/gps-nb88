@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.13 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.14 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -31,8 +31,10 @@
 #include "soc/rtc_cntl_reg.h"
 #include "fonte.h"
 #include "pendrive.h"
+#include "dados.h"
+#include "esp_partition.h"
 
-#define VERSAO "5.13"
+#define VERSAO "5.14"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -629,7 +631,6 @@ static void cobrinha(void) {
 
 /* ---------- medicao e pontos ---------- */
 #define RAD 0.017453292519943295
-typedef struct { double lat, lon; } pos_t;
 // metros a leste (x) e ao norte (y) de o ate p
 static void em_metros(pos_t o, pos_t p, double *x, double *y) {
     static double lat, c = 1; // a area usa sempre a mesma origem
@@ -655,26 +656,19 @@ static void linha_txt(int y, uint16_t cor, const char *fmt, ...) {
 }
 static int gps_bom(gps_t g) { return g.fix && g.hdop < 4; }
 
-typedef struct { float m2, per; uint16_t n, ano; uint8_t modo, d, mes, h, min; } area_t;
-#define MAXA 40
-static struct { int n; area_t a[MAXA]; } areas;
-static int areas_salvar(void) {
-    nvs_handle_t h;
-    if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;
-    int ok = !nvs_set_blob(h, "areas", &areas, sizeof areas) && !nvs_commit(h);
-    nvs_close(h);
-    return ok;
-}
+#define CHEIO "CHEIO! APAGUE ALGO"
+static int areas_salvar(void) { return dados_salvar(); }
 static void aviso(const char *t, uint16_t cor);
 static int area_guardar(const pos_t *v, int n, double per, int modo) { // 1 se nada ficou por salvar
     if (n < 3) return 1;
-    if (areas.n >= MAXA) { aviso("MEMÓRIA CHEIA", VERMELHO); return 0; }
+    if (areas.n >= MAXA) { aviso(CHEIO, VERMELHO); return 0; }
     gps_t g = gps_ler();
     areas.a[areas.n++] = (area_t){area_m2(v, n), per + dist(v[n - 1], v[0]), n, g.ano, modo, g.d, g.mes, g.h, g.min};
     if (!areas_salvar()) { areas.n--; aviso("ERRO AO SALVAR", VERMELHO); return 0; }
     return 1;
 }
-#define NCAM 8000 // pontos de uma caminhada (128 KB de RAM)
+#define NCAM 8000 // pontos de uma caminhada (ate 128 KB de RAM)
+static int ncam; // quantos couberam desta vez; ao encher, a caminhada e afinada
 static pos_t *v; // alocado so na hora de medir, para o Wi-Fi ter memoria
 static int med_n, med_modo; static double med_per; // medicao em andamento
 static int medicao_guardar(void) { // tambem chamada antes de desligar
@@ -747,8 +741,14 @@ static void medir(int por_cantos) {
     int desenhado = -1;
     int n = 0, rodando = !por_cantos; double per = 0, passo = INTERVALOS[intervalo]; int64_t ult = 0;
     ret(0, 0, 240, 320, PRETO);
-    if (areas.n >= MAXA) { aviso("MEMÓRIA CHEIA", VERMELHO); return; } // nao comeca o que nao da para salvar
-    if (!v && !(v = malloc(NCAM * sizeof *v))) { aviso("SEM MEMÓRIA", VERMELHO); return; } // nao comeca
+    if (areas.n >= MAXA) { aviso(CHEIO, VERMELHO); return; } // nao comeca o que nao da para salvar
+    if (!v) { // usa o maior pedaco livre, deixando folga para o resto
+        size_t livre = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        ncam = livre > 24000 ? (livre - 24000) / sizeof *v : 0;
+        if (ncam > NCAM) ncam = NCAM;
+        ncam &= ~1;
+        if (ncam < 500 || !(v = malloc(ncam * sizeof *v))) { aviso("SEM MEMÓRIA", VERMELHO); return; } // nao comeca
+    }
     med_n = 0; med_per = 0; med_modo = por_cantos;
     for (;;) {
         int m = ler_tecla(); gps_t g = gps_ler(); pos_t aqui = {g.lat, g.lon};
@@ -763,15 +763,15 @@ static void medir(int por_cantos) {
         if (m && m == mapa[OK]) {
             if (!por_cantos) rodando = !rodando; // pausa / continua
             else if (!gps_bom(g)) { aviso("SEM SINAL BOM", VERMELHO); ret(0, 0, 240, 320, PRETO); ult = 0; desenhado = -1; }
-            else if (n < NCAM) { if (n) per += dist(v[n - 1], aqui); v[n++] = aqui; }
+            else if (n < ncam) { if (n) per += dist(v[n - 1], aqui); v[n++] = aqui; }
         }
-        if (rodando && gps_bom(g) && n < NCAM && (!n || dist(v[n - 1], aqui) >= passo)) {
+        if (rodando && gps_bom(g) && n < ncam && (!n || dist(v[n - 1], aqui) >= passo)) {
             if (n) per += dist(v[n - 1], aqui);
             v[n++] = aqui;
         }
-        if (!por_cantos && n == NCAM) { // cheio: fica com um ponto sim, um nao
-            for (int i = 1; i < NCAM / 2; i++) v[i] = v[2 * i];
-            v[NCAM / 2] = v[NCAM - 1]; n = NCAM / 2 + 1; passo *= 2;
+        if (!por_cantos && n == ncam) { // cheio: fica com um ponto sim, um nao
+            for (int i = 1; i < ncam / 2; i++) v[i] = v[2 * i];
+            v[ncam / 2] = v[ncam - 1]; n = ncam / 2 + 1; passo *= 2;
         }
         med_n = n; med_per = per;
         if (esp_timer_get_time() - ult > 500000) {
@@ -793,32 +793,45 @@ static void medir(int por_cantos) {
     }
 }
 
-#define MAXP 50
-static struct { int n; pos_t p[MAXP]; } pontos;
-static char nomes[MAXP][TAMI]; // nome de cada ponto
-_Static_assert(MAXP <= 64, "figuras usa um bit por ponto");
-static uint64_t figuras; // bit i ligado: o ponto i comeca uma figura nova
-static void figuras_tirar(int i) { // ponto i removido: os de cima descem uma posicao
-    uint64_t baixo = figuras & ((1ULL << i) - 1), era = (figuras >> i) & 1;
-    figuras = baixo | (((figuras >> i) >> 1) << i);
-    if (era && i < pontos.n - 1) figuras |= 1ULL << i; // a figura passa a comecar no seguinte
+// os pontos e areas ficam numa parte livre da flash, fora da tabela de particoes (ver dados.c)
+static const esp_partition_t *part_dados;
+int flash_ler(size_t onde, void *b, size_t n) { return !part_dados || esp_partition_read(part_dados, onde, b, n); }
+int flash_apagar(size_t onde, size_t n) { return !part_dados || esp_partition_erase_range(part_dados, onde, n); }
+int flash_gravar(size_t onde, const void *b, size_t n) { return !part_dados || esp_partition_write(part_dados, onde, b, n); }
+// ate a 5.13 os pontos ficavam na nvs; sao copiados uma vez e o original permanece
+static void dados_antigos(nvs_handle_t h) {
+    static struct { int n; pos_t p[50]; } p;
+    static struct { int n; area_t a[40]; } a;
+    static char n[50][TAMI];
+    uint64_t fig = 0; size_t tam = sizeof p;
+    if (!nvs_get_blob(h, "pontos", &p, &tam) && tam == sizeof p && p.n >= 0 && p.n <= 50) {
+        tam = sizeof n;
+        if (nvs_get_blob(h, "nomes", n, &tam) || tam != sizeof n) memset(n, 0, sizeof n);
+        nvs_get_u64(h, "figuras", &fig);
+        for (int i = 0; i < p.n; i++) {
+            n[i][TAMI - 1] = 0;
+            pontos.p[i] = p.p[i]; pontos.figura[i] = (fig >> i) & 1;
+            nome_por(i, n[i]);
+            pontos.n = i + 1;
+        }
+    }
+    tam = sizeof a;
+    if (!nvs_get_blob(h, "areas", &a, &tam) && tam == sizeof a && a.n >= 0 && a.n <= 40) {
+        memcpy(areas.a, a.a, a.n * sizeof(area_t)); areas.n = a.n;
+    }
+    if (pontos.n || areas.n) dados_salvar();
 }
 static char lista[MAXI][TAMI]; static int nlista;
 static const char *LISTA_FABRICA = "COXO\nCOXO D'ÁGUA\nBEBEDOURO\nPORTEIRA\nCURRAL\nSEDE\nNASCENTE\nREPRESA\nMATA-BURRO\nCERCA\nPONTO\n";
-static int pontos_salvar(void) { // 1 se gravou
-    nvs_handle_t h;
-    if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;
-    int ok = !nvs_set_blob(h, "pontos", &pontos, sizeof pontos) && !nvs_set_blob(h, "nomes", nomes, sizeof nomes) && !nvs_set_u64(h, "figuras", figuras) && !nvs_commit(h);
-    nvs_close(h);
-    return ok;
-}
+static int pontos_salvar(void) { return dados_salvar(); }
 static void pontos_abrir(void) {
     nlista = lista_ler(LISTA_FABRICA, lista);
     if (nvs_flash_init()) return; // nao apaga nada se a area estiver em outro formato
-    nvs_handle_t h; size_t tam = sizeof pontos;
+    if (esp_partition_register_external(NULL, 0x620000, DADOS_AREA, "dados", ESP_PARTITION_TYPE_DATA, 0x40, &part_dados)) part_dados = NULL;
+    int achou = dados_carregar();
+    nvs_handle_t h; size_t tam = 0;
     if (nvs_open("nb88", NVS_READONLY, &h)) return;
-    if (nvs_get_blob(h, "pontos", &pontos, &tam) || tam != sizeof pontos || pontos.n < 0 || pontos.n > MAXP) pontos.n = 0;
-    if (nvs_get_u64(h, "figuras", &figuras)) figuras = 0;
+    if (!achou) dados_antigos(h);
     int32_t aj;
     if (!nvs_get_i32(h, "fuso", &aj) && aj >= -5 && aj <= -2) fuso = aj;
     if (!nvs_get_i32(h, "formato", &aj) && aj >= 0 && aj <= 2) formato = aj;
@@ -831,16 +844,11 @@ static void pontos_abrir(void) {
     if (!nvs_get_i32(h, "apaga", &aj) && aj >= 0 && aj <= 5) apaga = aj;
     if (!nvs_get_i32(h, "som", &aj) && aj >= 0 && aj <= 1) som = aj;
     if (!nvs_get_i32(h, "intervalo", &aj) && aj >= 0 && aj <= 6) intervalo = aj;
-    tam = sizeof nomes;
-    if (nvs_get_blob(h, "nomes", nomes, &tam) || tam != sizeof nomes) memset(nomes, 0, sizeof nomes);
-    for (int i = 0; i < MAXP; i++) nomes[i][TAMI - 1] = 0;
     char salva[MAXI][TAMI]; int32_t q; tam = sizeof salva;
     if (!nvs_get_i32(h, "nlista", &q) && q > 0 && q <= MAXI && !nvs_get_blob(h, "lista", salva, &tam) && tam == sizeof salva) {
         memcpy(lista, salva, sizeof lista); nlista = q;
         for (int i = 0; i < MAXI; i++) lista[i][TAMI - 1] = 0;
     }
-    tam = sizeof areas;
-    if (nvs_get_blob(h, "areas", &areas, &tam) || tam != sizeof areas || areas.n < 0 || areas.n > MAXA) areas.n = 0;
     int32_t b;
     if (!nvs_get_i32(h, "brilho", &b) && b >= 1 && b <= 5) brilho = b;
     nvs_close(h);
@@ -899,16 +907,15 @@ static void marcar(void) {
     int nova = 0;
     for (;;) {
         ret(0, 0, 240, 320, PRETO);
-        if (pontos.n >= MAXP) { aviso("MEMÓRIA CHEIA", VERMELHO); return; }
+        if (pontos.n >= MAXP) { aviso(CHEIO, VERMELHO); return; }
         int k = escolher_nome();
         ret(0, 0, 240, 320, PRETO);
         if (k == -2) { nova = pontos.n > 0; if (nova) aviso("NOVA FIGURA", AMARELO); continue; }
         if (k < 0) return;
         gps_t g = gps_ler(); // posicao de onde a pessoa esta ao confirmar
         if (!gps_bom(g)) { aviso("SEM SINAL BOM", VERMELHO); continue; }
-        figuras &= (1ULL << pontos.n) - 1;
-        if (nova) figuras |= 1ULL << pontos.n;
-        memcpy(nomes[pontos.n], lista[k], TAMI);
+        if (!nome_por(pontos.n, lista[k])) { aviso("NOMES DEMAIS", VERMELHO); continue; }
+        pontos.figura[pontos.n] = nova;
         pontos.p[pontos.n++] = (pos_t){g.lat, g.lon};
         if (!pontos_salvar()) { pontos.n--; aviso("ERRO AO SALVAR", VERMELHO); return; }
         char s[20]; snprintf(s, sizeof s, "PONTO %02d SALVO", pontos.n);
@@ -929,10 +936,8 @@ static void ir_ate(void) {
             if (m == mapa[CIMA]) i = (i + 1) % pontos.n;
             if (m == mapa[BAIXO]) i = (i + pontos.n - 1) % pontos.n;
             if (m == mapa[DIR] && confirma) {
-                figuras_tirar(i);
-                memmove(&pontos.p[i], &pontos.p[i + 1], (pontos.n - i - 1) * sizeof(pos_t));
-                memmove(nomes[i], nomes[i + 1], (pontos.n - i - 1) * TAMI);
-                pontos.n--; i = 0; pontos_salvar(); ret(0, 26, 240, 294, PRETO);
+                ponto_tirar(i);
+                i = 0; pontos_salvar(); ret(0, 26, 240, 294, PRETO);
             }
             confirma = m == mapa[DIR] && !confirma;
             ult = 0;
@@ -947,7 +952,7 @@ static void ir_ate(void) {
                 em_metros((pos_t){g.lat, g.lon}, pontos.p[i], &x, &y);
                 int az = (int)(atan2(x, y) / RAD + 360.5) % 360;
                 linha_txt(56, BRANCO, "PONTO %02d DE %02d", i + 1, pontos.n);
-                linha_txt(80, AMARELO, "%s", nomes[i]);
+                linha_txt(80, AMARELO, "%s", nome_de(i));
                 if (g.fix) {
                     linha_txt(106, VERDE, "DIST %.0f M", hypot(x, y));
                     linha_txt(132, VERDE, "RUMO %d° %s", az, rumos[(az + 22) % 360 / 45]);
@@ -1101,7 +1106,7 @@ static void led46(int pct) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, pct * 1023 / 100);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
 }
-static char pts[4096], ars[5120], kml[9216];
+static virt_t v_diag, v_lista, v_soma;
 static char diag[4096], registros[1600];
 static void gerar_arquivos(void);
 static int so_diagnostico; // a tela do Wi-Fi aberta so para entregar o diagnostico
@@ -1113,7 +1118,7 @@ static void tela_atualizar(void) {
     linha_txt(30, AMARELO, so_diagnostico ? "DIAGNÓSTICO" : "WI-FI");
     linha_txt(150, BRANCO, "LIGANDO O WI-FI...");
     gerar_arquivos();
-    const char *falhou = atualiza_iniciar(senha, VERSAO, pts, ars, kml, diag);
+    const char *falhou = atualiza_iniciar(senha, VERSAO, (virt_t *const[]){&v_pontos, &v_areas, &v_kml, &v_diag});
     ret(0, 50, 240, 270, PRETO);
     if (falhou) { linha_txt(150, VERMELHO, "FALHOU:"); linha_txt(174, VERMELHO, "%s", falhou); }
     else {
@@ -1192,15 +1197,14 @@ static void ajuste_salvar(const char *nome, int v) {
 static int posicao_ok(pos_t p) { return isfinite(p.lat) && isfinite(p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
 static void verificar_memoria(void) {
     int np = 0, na = 0, fora = 0, ok = 1;
-    uint64_t fig = 0; int comeco = 0;
+    int comeco = 0;
     for (int i = 0; i < pontos.n; i++) {
-        comeco |= (figuras >> i) & 1;
+        comeco |= pontos.figura[i];
         if (!posicao_ok(pontos.p[i])) { fora++; continue; }
-        if (comeco) { fig |= 1ULL << np; comeco = 0; }
-        if (np != i) { pontos.p[np] = pontos.p[i]; memcpy(nomes[np], nomes[i], TAMI); }
+        pontos.p[np] = pontos.p[i]; pontos.nome[np] = pontos.nome[i]; pontos.figura[np] = comeco;
+        comeco = 0;
         np++;
     }
-    figuras = fig;
     for (int i = 0; i < areas.n; i++) {
         area_t a = areas.a[i];
         if (!isfinite(a.m2) || !isfinite(a.per) || a.m2 < 0 || a.per < 0 || a.n < 3) { fora++; continue; }
@@ -1566,8 +1570,7 @@ static void diag_sistema(void) {
     nvs_stats_t n;
     if (!nvs_get_stats(NULL, &n)) anexa(diag, sizeof diag, "memoria_de_dados: usadas=%u livres=%u total=%u\r\n",
           (unsigned)n.used_entries, (unsigned)n.free_entries, (unsigned)n.total_entries);
-    anexa(diag, sizeof diag, "arquivos_bytes: pontos=%u/%u areas=%u/%u mapa=%u/%u\r\n", (unsigned)strlen(pts), (unsigned)sizeof pts,
-          (unsigned)strlen(ars), (unsigned)sizeof ars, (unsigned)strlen(kml), (unsigned)sizeof kml);
+    anexa(diag, sizeof diag, "dados: pontos=%d/%d areas=%d/%d area_propria=%s\r\n", pontos.n, MAXP, areas.n, MAXA, part_dados ? "sim" : "NAO");
     anexa(diag, sizeof diag, "bateria: %dmV %d%% fator=%d cabo=%d carregando=%d\r\n",
           bateria_volts(), bateria_pct(), bat_fator, cabo(), carregando());
     anexa(diag, sizeof diag, "temperatura: agora=%d maxima=%d\r\n", temperatura(), temp_max);
@@ -1633,22 +1636,9 @@ static void tela_teste(void) {
     }
 }
 static void gerar_arquivos(void) {
-    pts[0] = ars[0] = kml[0] = 0;
-    anexa(pts, sizeof pts, "\xEF\xBB\xBF" "PONTO;NOME;LATITUDE;LONGITUDE\r\n");
-    anexa(kml, sizeof kml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document>\r\n");
-    for (int i = 0; i < pontos.n; i++) {
-        anexa(pts, sizeof pts, "%d;%s;%.7f;%.7f\r\n", i + 1, nomes[i], pontos.p[i].lat, pontos.p[i].lon);
-        anexa(kml, sizeof kml, "<Placemark><name>%02d %s</name><Point><coordinates>%.7f,%.7f</coordinates></Point></Placemark>\r\n",
-              i + 1, nomes[i], pontos.p[i].lon, pontos.p[i].lat);
-    }
-    anexa(kml, sizeof kml, "</Document></kml>\r\n");
-    anexa(ars, sizeof ars, "\xEF\xBB\xBF" "DATA;HORA;TIPO;HECTARES;ALQUEIRE_GO;M2;PERIMETRO_M;PONTOS\r\n");
-    for (int i = 0; i < areas.n; i++) {
-        area_t x = areas.a[i];
-        anexa(ars, sizeof ars, "%02d/%02d/%02d;%02d:%02d;%s;%.4f;%.4f;%.0f;%.0f;%d\r\n", x.d, x.mes, x.ano,
-              x.h, x.min, x.modo ? "CANTOS" : "CAMINHADA", x.m2 / 10000, x.m2 / 48400, x.m2, x.per, x.n);
-    }
+    arquivos_preparar();
     diag_gerar();
+    v_diag = (virt_t){.fixo = diag}; virt_medir(&v_diag);
 }
 static void modo_pendrive(void) {
     static char txt[2048];
@@ -1657,21 +1647,21 @@ static void modo_pendrive(void) {
     anexa(txt, sizeof txt, "# Nomes dos pontos: um por linha, ate 30, com 18 letras cada.\r\n# Salve, ejete o disco e aperte VOLTAR no GPS.\r\n");
     for (int i = 0; i < nlista; i++) anexa(txt, sizeof txt, "%s\r\n", lista[i]);
     static const char *const nome[] = {"PONTOS.CSV", "AREAS.CSV", "PONTOS.KML", "DIAG.TXT"};
-    const char *conteudo[] = {pts, ars, kml, diag};
-    arquivo_t arq[] = {{"LISTA   TXT", txt}, {"PONTOS  CSV", pts}, {"AREAS   CSV", ars}, {"PONTOS  KML", kml}, {"DIAG    TXT", diag},
-                       {"SHA256  TXT", somar(nome, conteudo, 4)}};
-    uint8_t *disco = malloc(DISCO);
-    if (!disco) { aviso("SEM MEMÓRIA", VERMELHO); return; }
-    disco_montar(disco, arq, 6);
+    virt_t *const conteudo[] = {&v_pontos, &v_areas, &v_kml, &v_diag};
+    v_lista = (virt_t){.fixo = txt}; virt_medir(&v_lista);
+    v_soma = (virt_t){.fixo = somar(nome, conteudo, 4)}; virt_medir(&v_soma);
+    arquivo_t arq[] = {{"LISTA   TXT", &v_lista}, {"PONTOS  CSV", &v_pontos}, {"AREAS   CSV", &v_areas},
+                       {"PONTOS  KML", &v_kml}, {"DIAG    TXT", &v_diag}, {"SHA256  TXT", &v_soma}};
+    if (!disco_montar(arq, 6)) { aviso("SEM MEMÓRIA", VERMELHO); return; }
     ret(0, 0, 240, 320, PRETO);
     linha_txt(30, AMARELO, "MODO USB");
     linha_txt(240, BRANCO, "ATUALIZAR: USE O APP");
     linha_txt(296, BRANCO, "VOLTAR: SAIR");
     usb_antes = -1; usb_pct = -1;
-    if (!pendrive(disco, usb_sair)) { free(disco); aviso("ERRO NO USB", VERMELHO); return; }
+    if (!pendrive(usb_sair)) { disco_soltar(); aviso("ERRO NO USB", VERMELHO); return; }
     // so troca a lista se o arquivo voltou com pelo menos um nome
     char nova[MAXI][TAMI] = {0};
-    if (disco_ler(disco, "LISTA   TXT", txt, sizeof txt) > 0) {
+    if (disco_ler("LISTA   TXT", txt, sizeof txt) > 0) {
         int q = lista_ler(txt, nova);
         nvs_handle_t h;
         if (q > 0 && !nvs_open("nb88", NVS_READWRITE, &h)) {
@@ -1679,7 +1669,7 @@ static void modo_pendrive(void) {
             memcpy(lista, nova, sizeof lista); nlista = q; // vale sem reiniciar
         }
     }
-    free(disco);
+    disco_soltar();
     while (teclas()) vTaskDelay(20);
 }
 
@@ -1706,7 +1696,7 @@ static int editar_ponto(int i) {
     for (;;) {
         ret(0, 0, 240, 320, PRETO);
         linha_txt(30, AMARELO, "PONTO %02d", i + 1);
-        linha_txt(60, BRANCO, "%s", nomes[i]);
+        linha_txt(60, BRANCO, "%s", nome_de(i));
         for (int k = 0; k < 3; k++) texto(12, 110 + k * 30, op[k], 2, k == sel ? BRANCO : VERDE, k == sel ? VERMELHO : PRETO);
         linha_txt(296, BRANCO, "OK    VOLTAR");
         int m;
@@ -1718,16 +1708,16 @@ static int editar_ponto(int i) {
         if (sel == 0) {
             int k = escolher_nome();
             if (k < 0) continue;
-            char antigo[TAMI]; memcpy(antigo, nomes[i], TAMI);
-            memcpy(nomes[i], lista[k], TAMI);
-            if (!pontos_salvar()) { memcpy(nomes[i], antigo, TAMI); aviso("ERRO AO SALVAR", VERMELHO); }
+            char antigo[TAMI]; memcpy(antigo, nome_de(i), TAMI);
+            if (!nome_por(i, lista[k])) aviso("NOMES DEMAIS", VERMELHO);
+            else if (!pontos_salvar()) { nome_por(i, antigo); aviso("ERRO AO SALVAR", VERMELHO); }
             continue;
         }
         gps_t g = gps_ler();
         if (sel == 1 && !gps_bom(g)) { aviso("SEM SINAL BOM", VERMELHO); continue; }
         ret(0, 0, 240, 320, PRETO);
         linha_txt(80, AMARELO, sel == 1 ? "MOVER O PONTO?" : "APAGAR O PONTO?");
-        linha_txt(110, BRANCO, "%s", nomes[i]);
+        linha_txt(110, BRANCO, "%s", nome_de(i));
         linha_txt(220, AMARELO, "DIREITA: SIM");
         linha_txt(250, BRANCO, "VOLTAR: NÃO");
         int r;
@@ -1741,26 +1731,28 @@ static int editar_ponto(int i) {
             if (!pontos_salvar()) { pontos.p[i] = antigo; aviso("ERRO AO SALVAR", VERMELHO); }
             else aviso("PONTO MOVIDO", VERDE);
         } else {
-            figuras_tirar(i);
-            memmove(&pontos.p[i], &pontos.p[i + 1], (pontos.n - i - 1) * sizeof(pos_t));
-            memmove(nomes[i], nomes[i + 1], (pontos.n - i - 1) * TAMI);
-            pontos.n--;
+            ponto_tirar(i);
             if (!pontos_salvar()) aviso("ERRO AO SALVAR", VERMELHO);
             return 1;
         }
     }
 }
 // mapa dos pontos: setas rolam, lupa aproxima, OK edita o ponto mais perto do centro
+// posicao do ponto i em metros a partir do primeiro (calculada na hora, para nao gastar RAM)
+static double mapa_m(int i, int norte) { double x, y; em_metros(pontos.p[0], pontos.p[i], &x, &y); return norte ? y : x; }
+#define MX(i) mapa_m(i, 0)
+#define MY(i) mapa_m(i, 1)
 static void mapa_pontos(void) {
     int ligar = 1, redesenha = 1, enquadrar = 1, zoom = 1, marcado = 0;
     double cx = 0, cy = 0, base = 1;
     usa_lupa = 1;
     for (;;) {
         int n = pontos.n;
-        double mx[MAXP], my[MAXP], x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
         for (int i = 0; i < n; i++) {
-            em_metros(pontos.p[0], pontos.p[i], &mx[i], &my[i]);
-            x0 = fmin(x0, mx[i]); x1 = fmax(x1, mx[i]); y0 = fmin(y0, my[i]); y1 = fmax(y1, my[i]);
+            double ex, ey;
+            em_metros(pontos.p[0], pontos.p[i], &ex, &ey);
+            x0 = fmin(x0, ex); x1 = fmax(x1, ex); y0 = fmin(y0, ey); y1 = fmax(y1, ey);
         }
         if (enquadrar) {
             enquadrar = 0; zoom = 1;
@@ -1771,7 +1763,7 @@ static void mapa_pontos(void) {
         // o ponto marcado e o mais perto do centro da tela
         marcado = 0;
         for (int i = 1; i < n; i++)
-            if (hypot(mx[i] - cx, my[i] - cy) < hypot(mx[marcado] - cx, my[marcado] - cy)) marcado = i;
+            if (hypot(MX(i) - cx, MY(i) - cy) < hypot(MX(marcado) - cx, MY(marcado) - cy)) marcado = i;
         if (redesenha) {
             redesenha = 0;
             ret(0, 0, 240, 320, PRETO);
@@ -1779,9 +1771,9 @@ static void mapa_pontos(void) {
             if (!n) linha_txt(180, BRANCO, "NENHUM PONTO");
             else {
                 int a = marcado, z = marcado + 1;
-                while (a > 0 && !((figuras >> a) & 1)) a--;
-                while (z < n && !((figuras >> z) & 1)) z++;
-                linha_txt(48, VERDE, "%02d %s", marcado + 1, nomes[marcado]);
+                while (a > 0 && !pontos.figura[a]) a--;
+                while (z < n && !pontos.figura[z]) z++;
+                linha_txt(48, VERDE, "%02d %s", marcado + 1, nome_de(marcado));
                 if (z - a > 2) {
                     const pos_t *f = pontos.p + a;
                     double per = dist(f[z - a - 1], f[0]);
@@ -1789,22 +1781,19 @@ static void mapa_pontos(void) {
                     linha_txt(68, BRANCO, "%.4f HA", area_m2(f, z - a) / 10000);
                     linha_txt(88, BRANCO, "PERÍM %.0f M", per);
                 }
-                double px[MAXP], py[MAXP];
-                for (int i = 0; i < n; i++) {
-                    px[i] = 120 + (mx[i] - cx) * esc;
-                    py[i] = 188 - (my[i] - cy) * esc;
-                }
+                #define px(i) (120 + (MX(i) - cx) * esc)
+                #define py(i) (188 - (MY(i) - cy) * esc)
                 if (ligar)
                     for (int ini = 0, fim; ini < n; ini = fim) {
-                        for (fim = ini + 1; fim < n && !((figuras >> fim) & 1); fim++) {}
+                        for (fim = ini + 1; fim < n && !pontos.figura[fim]; fim++) {}
                         int dele = ini == a;
-                        for (int i = ini + 1; i < fim; i++) linha_mapa(px[i - 1], py[i - 1], px[i], py[i], dele ? VERDE : BRANCO);
-                        if (fim - ini > 2) linha_mapa(px[fim - 1], py[fim - 1], px[ini], py[ini], dele ? AMARELO : BRANCO);
+                        for (int i = ini + 1; i < fim; i++) linha_mapa(px(i - 1), py(i - 1), px(i), py(i), dele ? VERDE : BRANCO);
+                        if (fim - ini > 2) linha_mapa(px(fim - 1), py(fim - 1), px(ini), py(ini), dele ? AMARELO : BRANCO);
                     }
                 for (int i = 0; i < n; i++)
-                    if (px[i] >= 3 && px[i] <= 236 && py[i] >= VY0 + 3 && py[i] <= VY1 - 3) {
+                    if (px(i) >= 3 && px(i) <= 236 && py(i) >= VY0 + 3 && py(i) <= VY1 - 3) {
                         int r = i == marcado ? 4 : 2;
-                        ret((int)px[i] - r, (int)py[i] - r, 2 * r + 1, 2 * r + 1, i == marcado ? VERMELHO : BRANCO);
+                        ret((int)px(i) - r, (int)py(i) - r, 2 * r + 1, 2 * r + 1, i == marcado ? VERMELHO : BRANCO);
                     }
                 ret(114, 188, 13, 1, AMARELO); ret(120, 182, 1, 13, AMARELO); // centro
             }
@@ -1823,7 +1812,7 @@ static void mapa_pontos(void) {
             if (m == mapa[MAIS] && zoom < 64) { zoom *= 2; redesenha = 1; }
             if (m == mapa[MENOS] && zoom > 1) { zoom /= 2; redesenha = 1; }
             if (m == mapa[MENU]) { ligar = !ligar; redesenha = 1; }
-            if (m == mapa[MARCAR] && n) { int k = (marcado + 1) % n; cx = mx[k]; cy = my[k]; redesenha = 1; }
+            if (m == mapa[MARCAR] && n) { int k = (marcado + 1) % n; cx = MX(k); cy = MY(k); redesenha = 1; }
             if (m == mapa[OK] && n) {
                 usa_lupa = 0;
                 if (editar_ponto(marcado)) enquadrar = 1;
@@ -1999,7 +1988,7 @@ static int apagar_gravados(int tudo) {
     int n = tudo ? sizeof chaves / sizeof *chaves : 11;
     nvs_handle_t h;
     if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;
-    int ok = 1;
+    int ok = !tudo || dados_zerar();
     for (int i = 0; i < n; i++) {
         esp_err_t r = nvs_erase_key(h, chaves[i]);
         if (r && r != ESP_ERR_NVS_NOT_FOUND) ok = 0;

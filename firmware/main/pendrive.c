@@ -9,7 +9,6 @@
 #include "pendrive.h"
 #include "atualiza.h"
 
-static uint8_t *disco;
 static volatile int ejetado;
 
 uint8_t const *tud_descriptor_device_cb(void) {
@@ -45,16 +44,29 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor[8], uint8_t product[16], uin
 bool tud_msc_test_unit_ready_cb(uint8_t lun) { return !ejetado; }
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *blocos, uint16_t *tam) { *blocos = SETORES; *tam = SETOR; }
 bool tud_msc_start_stop_cb(uint8_t lun, uint8_t pc, bool start, bool eject) { if (eject && !start) ejetado = 1; return true; }
-static int cabe(uint32_t lba, uint32_t off, uint32_t n) { return (uint64_t)lba * SETOR + off + n <= DISCO; }
+static int cabe(uint32_t lba, uint32_t off, uint32_t n) { return (uint64_t)lba * SETOR + off + n <= (uint64_t)SETORES * SETOR; }
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t off, void *buf, uint32_t n) {
     if (!cabe(lba, off, n)) return -1;
-    memcpy(buf, disco + lba * SETOR + off, n);
+    uint8_t s[SETOR];
+    for (uint32_t feito = 0, pos = off; feito < n;) {
+        uint32_t dentro = pos % SETOR, q = SETOR - dentro < n - feito ? SETOR - dentro : n - feito;
+        disco_ler_setor(lba + pos / SETOR, s);
+        memcpy((uint8_t *)buf + feito, s + dentro, q);
+        feito += q; pos += q;
+    }
     return n;
 }
 bool tud_msc_is_writable_cb(uint8_t lun) { return true; }
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t off, uint8_t *buf, uint32_t n) {
     if (!cabe(lba, off, n)) return -1;
-    memcpy(disco + lba * SETOR + off, buf, n);
+    uint8_t s[SETOR];
+    for (uint32_t feito = 0, pos = off; feito < n;) {
+        uint32_t dentro = pos % SETOR, q = SETOR - dentro < n - feito ? SETOR - dentro : n - feito;
+        if (q < SETOR) disco_ler_setor(lba + pos / SETOR, s);
+        memcpy(s + dentro, buf + feito, q);
+        disco_gravar_setor(lba + pos / SETOR, s);
+        feito += q; pos += q;
+    }
     return n;
 }
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const cmd[16], void *buf, uint16_t n) {
@@ -62,8 +74,8 @@ int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const cmd[16], void *buf, uint16_t 
     return -1;
 }
 
-int pendrive(uint8_t *d, int (*sair)(int)) {
-    disco = d; ejetado = 0;
+int pendrive(int (*sair)(int)) {
+    ejetado = 0;
     static int iniciado; // a pilha USB e ligada uma vez; depois so conecta e desconecta
     if (!iniciado) {
         usb_phy_config_t cfg = {.controller = USB_PHY_CTRL_OTG, .otg_mode = USB_OTG_MODE_DEVICE, .target = USB_PHY_TARGET_INT};

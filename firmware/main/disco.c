@@ -1,11 +1,51 @@
-// Disco FAT12 de 64 KB na RAM. Setor 0 boot, 1 FAT, 2-5 raiz (64 entradas), 6.. dados.
+// Disco FAT12 de 1 MB. Na RAM ficam so o boot, a FAT, a raiz e os setores que o computador gravar;
+// o conteudo dos arquivos e gerado na hora da leitura.
 // Depois de o computador gravar nele, nada do conteudo e confiavel: tudo e conferido.
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "disco.h"
-#define RAIZ 2
+
+void virt_medir(virt_t *v) {
+    v->ci = 0; v->co = 0;
+    if (v->fixo) { v->tam = strlen(v->fixo); return; }
+    char s[LINHA_MAX];
+    v->tam = 0;
+    for (int i = 0; i < v->linhas; i++) {
+        v->linha(i, s, sizeof s);
+        v->tam += strlen(s);
+    }
+}
+size_t virt_ler(virt_t *v, size_t de, void *b, size_t n) {
+    if (de >= v->tam) return 0;
+    if (n > v->tam - de) n = v->tam - de;
+    if (v->fixo) { memcpy(b, v->fixo + de, n); return n; }
+    if (de < v->co) { v->ci = 0; v->co = 0; }
+    char s[LINHA_MAX];
+    size_t feito = 0;
+    while (feito < n && v->ci < v->linhas) {
+        v->linha(v->ci, s, sizeof s);
+        size_t t = strlen(s);
+        if (de + feito < v->co + t) {
+            size_t dentro = de + feito - v->co, q = t - dentro < n - feito ? t - dentro : n - feito;
+            memcpy((char *)b + feito, s + dentro, q);
+            feito += q;
+            if (dentro + q < t) break; // a linha continua na proxima leitura
+        }
+        v->co += t; v->ci++;
+    }
+    return feito;
+}
+
+#define FATS 6
+#define RAIZ (1 + FATS)
 #define ENTRADAS 64
-#define DADOS 6
+#define DADOS (RAIZ + 4)
 #define GRUPOS (SETORES - DADOS)
+#define GRAVADOS 40 // setores de dados que o computador pode reescrever
+typedef struct { uint8_t meta[DADOS * SETOR]; uint8_t g[GRAVADOS][SETOR]; uint16_t glba[GRAVADOS]; int ng;
+                 arquivo_t arq[8]; uint16_t ini[8], usa[8]; int n; } disco_t;
+static disco_t *d;
 
 static void p16(uint8_t *p, int v) { p[0] = v; p[1] = v >> 8; }
 static void fat_por(uint8_t *f, int c, int v) {
@@ -17,45 +57,73 @@ static int fat_ver(const uint8_t *f, int c) {
     const uint8_t *p = f + c * 3 / 2;
     return c & 1 ? p[0] >> 4 | p[1] << 4 : p[0] | (p[1] & 0x0F) << 8;
 }
-void disco_montar(uint8_t *disco, const arquivo_t *arq, int n) {
-    memset(disco, 0, DISCO);
-    uint8_t *b = disco, *fat = disco + SETOR, *raiz = disco + RAIZ * SETOR;
+void disco_soltar(void) { free(d); d = NULL; }
+int disco_montar(const arquivo_t *arq, int n) {
+    disco_soltar();
+    if (!(d = calloc(1, sizeof *d))) return 0;
+    uint8_t *b = d->meta, *fat = b + SETOR, *raiz = b + RAIZ * SETOR;
     memcpy(b, "\xEB\x3C\x90MSDOS5.0", 11);
     p16(b + 11, SETOR); b[13] = 1; p16(b + 14, 1); b[16] = 1; p16(b + 17, ENTRADAS);
-    p16(b + 19, SETORES); b[21] = 0xF8; p16(b + 22, 1); p16(b + 24, 1); p16(b + 26, 1);
+    p16(b + 19, SETORES); b[21] = 0xF8; p16(b + 22, FATS); p16(b + 24, 1); p16(b + 26, 1);
     b[36] = 0x80; b[38] = 0x29; memcpy(b + 43, "GPS NB88   FAT12   ", 19);
     b[510] = 0x55; b[511] = 0xAA;
     fat_por(fat, 0, 0xFF8); fat_por(fat, 1, 0xFFF);
     memcpy(raiz, "GPS NB88   ", 11); raiz[11] = 0x08;
     int cl = 2;
-    for (int i = 0; i < n && i < ENTRADAS - 1; i++) {
-        size_t tam = strlen(arq[i].texto);
+    for (int i = 0; i < n && i < 8; i++) {
+        size_t tam = arq[i].v->tam;
         int usa = (tam + SETOR - 1) / SETOR;
-        if (tam > GRUPOS * SETOR || cl - 2 + usa > GRUPOS) break;
+        if (cl - 2 + usa > GRUPOS) break;
         uint8_t *e = raiz + 32 * (i + 1);
         memcpy(e, arq[i].nome, 11); e[11] = 0x20;
-        p16(e + 24, 0x5D9F); p16(e + 26, usa ? cl : 0); p16(e + 28, tam);
-        memcpy(disco + (DADOS + cl - 2) * SETOR, arq[i].texto, tam);
+        p16(e + 24, 0x5D9F); p16(e + 26, usa ? cl : 0); p16(e + 28, tam); p16(e + 30, tam >> 16);
+        d->arq[i] = arq[i]; d->ini[i] = cl; d->usa[i] = usa; d->n = i + 1;
         for (int k = 0; k < usa; k++, cl++) fat_por(fat, cl, k == usa - 1 ? 0xFFF : cl + 1);
     }
+    return 1;
 }
-int disco_ler(const uint8_t *disco, const char *nome, char *saida, int max) {
-    if (max < 1) return -1;
+void disco_ler_setor(uint32_t lba, uint8_t *b) {
+    memset(b, 0, SETOR);
+    if (!d || lba >= SETORES) return;
+    if (lba < DADOS) { memcpy(b, d->meta + lba * SETOR, SETOR); return; }
+    for (int i = 0; i < d->ng; i++)
+        if (d->glba[i] == lba) { memcpy(b, d->g[i], SETOR); return; }
+    int cl = lba - DADOS + 2;
+    for (int i = 0; i < d->n; i++)
+        if (cl >= d->ini[i] && cl < d->ini[i] + d->usa[i]) { virt_ler(d->arq[i].v, (size_t)(cl - d->ini[i]) * SETOR, b, SETOR); return; }
+}
+void disco_gravar_setor(uint32_t lba, const uint8_t *b) {
+    if (!d || lba >= SETORES) return;
+    if (lba < DADOS) { memcpy(d->meta + lba * SETOR, b, SETOR); return; }
+    int i = 0;
+    while (i < d->ng && d->glba[i] != lba) i++;
+    if (i == GRAVADOS) { // cheio: descarta o mais antigo (o computador grava muito arquivo de controle)
+        memmove(d->g[0], d->g[1], (GRAVADOS - 1) * SETOR);
+        memmove(d->glba, d->glba + 1, (GRAVADOS - 1) * sizeof d->glba[0]);
+        i = --d->ng;
+    }
+    memcpy(d->g[i], b, SETOR); d->glba[i] = lba;
+    if (i == d->ng) d->ng++;
+}
+int disco_ler(const char *nome, char *saida, int max) {
+    if (max < 1 || !d) return -1;
     saida[0] = 0;
     for (int i = 0; i < ENTRADAS; i++) {
-        const uint8_t *e = disco + RAIZ * SETOR + 32 * i;
+        const uint8_t *e = d->meta + RAIZ * SETOR + 32 * i;
         if (!e[0]) break;
         if (e[0] == 0xE5 || (e[11] & 0x18) || memcmp(e, nome, 11)) continue;
         uint32_t tam = e[28] | e[29] << 8 | (uint32_t)e[30] << 16 | (uint32_t)e[31] << 24;
         if (tam > (uint32_t)(max - 1)) tam = max - 1;
         int cl = e[26] | e[27] << 8;
         uint32_t lido = 0;
+        uint8_t setor[SETOR];
         for (int passos = 0; lido < tam && passos < GRUPOS; passos++) { // limita ate FAT em circulo
             if (cl < 2 || cl >= GRUPOS + 2) break;
             uint32_t q = tam - lido > SETOR ? SETOR : tam - lido;
-            memcpy(saida + lido, disco + (DADOS + cl - 2) * SETOR, q);
+            disco_ler_setor(DADOS + cl - 2, setor);
+            memcpy(saida + lido, setor, q);
             lido += q;
-            cl = fat_ver(disco + SETOR, cl);
+            cl = fat_ver(d->meta + SETOR, cl);
         }
         saida[lido] = 0;
         return lido;

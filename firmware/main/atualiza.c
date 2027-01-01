@@ -39,13 +39,16 @@ static int senha_ok(const char *s) {
     return 1;
 }
 
-const char *somar(const char *const *nomes, const char *const *textos, int n) {
+const char *somar(const char *const *nomes, virt_t *const *arq, int n) {
     static char s[400];
     size_t k = 0;
     s[0] = 0;
     for (int i = 0; i < n && i < 4; i++) {
-        unsigned char h[32];
-        mbedtls_sha256((const unsigned char *)textos[i], strlen(textos[i]), h, 0);
+        unsigned char h[32]; char b[256];
+        mbedtls_sha256_context c;
+        mbedtls_sha256_init(&c); mbedtls_sha256_starts(&c, 0);
+        for (size_t de = 0, q; (q = virt_ler(arq[i], de, b, sizeof b)); de += q) mbedtls_sha256_update(&c, (unsigned char *)b, q);
+        mbedtls_sha256_finish(&c, h); mbedtls_sha256_free(&c);
         for (int j = 0; j < 32 && k < sizeof s; j++) k += snprintf(s + k, sizeof s - k, "%02x", h[j]);
         if (k < sizeof s) k += snprintf(s + k, sizeof s - k, "  %s\n", nomes[i]);
     }
@@ -104,7 +107,7 @@ static esp_err_t pagina(httpd_req_t *r) {
     return httpd_resp_sendstr_chunk(r, NULL);
 }
 
-typedef struct { const char *uri, *tipo, *anexo, *texto; } baixar_t;
+typedef struct { const char *uri, *tipo, *anexo; virt_t *v; } baixar_t;
 static baixar_t dados[4] = {
     {"/pontos.csv", "text/csv; charset=utf-8", "attachment; filename=pontos.csv", NULL},
     {"/areas.csv", "text/csv; charset=utf-8", "attachment; filename=areas.csv", NULL},
@@ -118,7 +121,10 @@ static esp_err_t baixar(httpd_req_t *r) {
     if (d == &dados[3]) diag_baixado = 1;
     httpd_resp_set_type(r, d->tipo);
     httpd_resp_set_hdr(r, "Content-Disposition", d->anexo);
-    return httpd_resp_send(r, d->texto, HTTPD_RESP_USE_STRLEN);
+    static char b[1024]; // o servidor atende um pedido por vez
+    for (size_t de = 0, q; (q = virt_ler(d->v, de, b, sizeof b)); de += q)
+        if (httpd_resp_send_chunk(r, b, q)) return ESP_FAIL;
+    return httpd_resp_send_chunk(r, NULL, 0);
 }
 
 // o historico da tela DIAGNOSTICO e o unico dado de diagnostico gravado na memoria permanente
@@ -235,9 +241,9 @@ static void na_rede(void *arg, esp_event_base_t base, int32_t id, void *dado) {
     if (base == IP_EVENT) com_ip = 1;
     else { wifi_sta_list_t l; if (!esp_wifi_ap_get_sta_list(&l) && !l.num) com_ip = 0; }
 }
-const char *atualiza_iniciar(char senha[20], const char *versao, const char *pontos, const char *areas, const char *kml, const char *diag) {
+const char *atualiza_iniciar(char senha[20], const char *versao, virt_t *const arq[4]) {
     instalada = versao;
-    dados[0].texto = pontos; dados[1].texto = areas; dados[2].texto = kml; dados[3].texto = diag;
+    for (int i = 0; i < 4; i++) dados[i].v = arq[i];
     if (rede_base() || !(interface = esp_netif_create_default_wifi_ap())) return "REDE";
     if (esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, na_rede, NULL) ||
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, na_rede, NULL)) return "REDE";
@@ -273,9 +279,10 @@ const char *atualiza_iniciar(char senha[20], const char *versao, const char *pon
     httpd_uri_t z = {.uri = "/apagar_registros", .method = HTTP_POST, .handler = apagar_registros};
     httpd_register_uri_handler(s, &z);
     static const char *const nome[] = {"pontos.csv", "areas.csv", "pontos.kml", "diagnostico.txt"};
-    const char *texto[] = {pontos, areas, kml, diag};
+    static virt_t soma;
+    soma = (virt_t){.fixo = somar(nome, arq, 4)}; virt_medir(&soma);
     static baixar_t conferencia = {"/sha256.txt", "text/plain; charset=utf-8", "attachment; filename=sha256.txt", NULL};
-    conferencia.texto = somar(nome, texto, 4);
+    conferencia.v = &soma;
     httpd_uri_t c256 = {.uri = conferencia.uri, .method = HTTP_GET, .handler = baixar, .user_ctx = &conferencia};
     httpd_register_uri_handler(s, &c256);
     for (int i = 0; i < 4; i++) {
