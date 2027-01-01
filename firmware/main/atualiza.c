@@ -20,6 +20,14 @@
 
 static volatile int progresso = -1;
 static const char *volatile erro;
+static httpd_handle_t servidor;
+static esp_netif_t *interface;
+static int radio_iniciado;
+static int rede_base(void) { // 0 se ok; chamar de novo nao e erro
+    if (esp_netif_init()) return 1;
+    esp_err_t e = esp_event_loop_create_default();
+    return e && e != ESP_ERR_INVALID_STATE;
+}
 
 // 8 a 19 letras maiusculas ou numeros: e o que a tela do aparelho consegue mostrar
 static int senha_ok(const char *s) {
@@ -34,7 +42,7 @@ static const char PAGINA[] =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
     "<title>GPS LandMeter</title><body style='font-family:sans-serif;padding:16px'>"
     "<h2>Baixar os dados</h2><p><a href=/pontos.csv>Pontos (planilha)</a><p><a href=/areas.csv>Áreas (planilha)</a>"
-    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
+    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><p><a href=/diagnostico.txt>Diagnóstico do aparelho</a> (para pedir melhorias)<hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
     "<input type=file id=a accept=.bin><p><button onclick=e() style='font-size:20px'>Enviar</button></p>"
     "<p id=s></p><hr><h2>Trocar a senha do Wi-Fi</h2><p>8 a 19 letras ou números.</p>"
     "<input id=n maxlength=19 autocapitalize=characters autocomplete=off> <button onclick=t()>Salvar senha</button><p id=r></p>"
@@ -62,10 +70,11 @@ static esp_err_t pagina(httpd_req_t *r) {
 }
 
 typedef struct { const char *uri, *tipo, *anexo, *texto; } baixar_t;
-static baixar_t dados[3] = {
+static baixar_t dados[4] = {
     {"/pontos.csv", "text/csv; charset=utf-8", "attachment; filename=pontos.csv", NULL},
     {"/areas.csv", "text/csv; charset=utf-8", "attachment; filename=areas.csv", NULL},
     {"/pontos.kml", "application/vnd.google-earth.kml+xml", "attachment; filename=pontos.kml", NULL},
+    {"/diagnostico.txt", "text/plain; charset=utf-8", "attachment; filename=diagnostico.txt", NULL},
 };
 static esp_err_t baixar(httpd_req_t *r) {
     const baixar_t *d = r->user_ctx;
@@ -138,6 +147,7 @@ static esp_err_t receber(httpd_req_t *r) {
     size_t total = r->content_len, lido = 0;
     erro = NULL;
     if (!p || total < cab || total > p->size) return falha(r, "Tamanho de arquivo invalido");
+    progresso = 0; // ja conta como envio: VOLTAR nao interrompe pela metade
     esp_ota_handle_t h = 0;
     int aberto = 0, esperas = 0;
     while (lido < total) {
@@ -174,15 +184,16 @@ static void na_rede(void *arg, esp_event_base_t base, int32_t id, void *dado) {
     if (base == IP_EVENT) com_ip = 1;
     else { wifi_sta_list_t l; if (!esp_wifi_ap_get_sta_list(&l) && !l.num) com_ip = 0; }
 }
-const char *atualiza_iniciar(char senha[20], const char *versao, const char *pontos, const char *areas, const char *kml) {
+const char *atualiza_iniciar(char senha[20], const char *versao, const char *pontos, const char *areas, const char *kml, const char *diag) {
     instalada = versao;
-    dados[0].texto = pontos; dados[1].texto = areas; dados[2].texto = kml;
-    if (esp_netif_init() || esp_event_loop_create_default() || !esp_netif_create_default_wifi_ap()) return "REDE";
+    dados[0].texto = pontos; dados[1].texto = areas; dados[2].texto = kml; dados[3].texto = diag;
+    if (rede_base() || !(interface = esp_netif_create_default_wifi_ap())) return "REDE";
     if (esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, na_rede, NULL) ||
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, na_rede, NULL)) return "REDE";
     wifi_init_config_t ini = WIFI_INIT_CONFIG_DEFAULT();
     ini.nvs_enable = 0;
     if (esp_wifi_init(&ini)) return "SEM MEMÓRIA";
+    radio_iniciado = 1;
     if (esp_wifi_set_mode(WIFI_MODE_AP) || esp_wifi_start()) return "RÁDIO";
     // senha sorteada uma unica vez (com o radio ligado) ou escolhida pela pagina; fica guardada
     nvs_handle_t n; size_t tam = 20;
@@ -201,13 +212,14 @@ const char *atualiza_iniciar(char senha[20], const char *versao, const char *pon
     cfg.stack_size = 8192; cfg.max_uri_handlers = 12; cfg.max_open_sockets = 3; cfg.lru_purge_enable = true;
     httpd_handle_t s;
     if (httpd_start(&s, &cfg)) return "SERVIDOR";
+    servidor = s;
     httpd_uri_t g = {.uri = "/", .method = HTTP_GET, .handler = pagina};
     httpd_uri_t u = {.uri = "/atualizar", .method = HTTP_POST, .handler = receber};
     httpd_uri_t t = {.uri = "/senha", .method = HTTP_POST, .handler = trocar_senha};
     httpd_register_uri_handler(s, &g); httpd_register_uri_handler(s, &u); httpd_register_uri_handler(s, &t);
     httpd_uri_t w = {.uri = "/rede", .method = HTTP_POST, .handler = salvar_rede};
     httpd_register_uri_handler(s, &w);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         httpd_uri_t a = {.uri = dados[i].uri, .method = HTTP_GET, .handler = baixar, .user_ctx = &dados[i]};
         httpd_register_uri_handler(s, &a);
     }
@@ -221,14 +233,27 @@ const char *atualiza_erro(void) { return erro; }
 #define URL_GITHUB "https://github.com/TheKing1248/gps-nb88/releases/latest/download/nb88.bin"
 
 static volatile int casa_ip, casa_quedas;
+static internet_t info;
+const internet_t *internet_info(void) { return &info; }
 static void na_casa(void *arg, esp_event_base_t base, int32_t id, void *dado) {
-    if (base == IP_EVENT) casa_ip = 1;
-    else { casa_quedas++; esp_wifi_connect(); }
+    if (base == IP_EVENT) {
+        const ip_event_got_ip_t *g = dado;
+        snprintf(info.ip, sizeof info.ip, IPSTR, IP2STR(&g->ip_info.ip));
+        casa_ip = 1;
+    } else {
+        info.motivo = ((const wifi_event_sta_disconnected_t *)dado)->reason;
+        info.quedas = ++casa_quedas;
+        esp_wifi_connect();
+    }
+}
+static void sinal_ler(void) {
+    wifi_ap_record_t ap;
+    if (!esp_wifi_sta_get_ap_info(&ap)) info.sinal = ap.rssi;
 }
 static int numero_versao(const char *v) {
-    int a = 0, b = 0;
-    sscanf(v, "%d.%d", &a, &b);
-    return a * 1000 + b;
+    int a = 0, b = 0, c = 0;
+    sscanf(v, "%d.%d.%d", &a, &b, &c);
+    return a * 1000000 + b * 1000 + c;
 }
 
 const char *internet_atualizar(const char *versao, int (*passo)(const char *fase, int pct)) {
@@ -241,12 +266,14 @@ const char *internet_atualizar(const char *versao, int (*passo)(const char *fase
         nvs_close(n);
     }
     if (!ssid[0]) return "REDE NÃO CADASTRADA";
-    if (esp_netif_init() || esp_event_loop_create_default() || !esp_netif_create_default_wifi_sta()) return "ERRO NA REDE";
+    memcpy(info.rede, ssid, sizeof info.rede);
+    if (rede_base() || !(interface = esp_netif_create_default_wifi_sta())) return "ERRO NA REDE";
     if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, na_casa, NULL) ||
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, na_casa, NULL)) return "ERRO NA REDE";
     wifi_init_config_t ini = WIFI_INIT_CONFIG_DEFAULT();
     ini.nvs_enable = 0;
     if (esp_wifi_init(&ini)) return "SEM MEMÓRIA";
+    radio_iniciado = 1;
     wifi_config_t c = {0};
     memcpy(c.sta.ssid, ssid, strnlen(ssid, 32));
     memcpy(c.sta.password, senha, strnlen(senha, 63));
@@ -256,11 +283,18 @@ const char *internet_atualizar(const char *versao, int (*passo)(const char *fase
         return "ERRO NO RÁDIO";
     int64_t ini_t = esp_timer_get_time();
     while (!casa_ip) {
-        if (passo("CONECTANDO", -1)) return "CANCELADO";
-        if (esp_timer_get_time() - ini_t > 25000000) return casa_quedas > 2 ? "SENHA/REDE ERRADA" : "SEM RESPOSTA";
+        if (passo("PROCURANDO A REDE", -1)) return "CANCELADO";
+        if (esp_timer_get_time() - ini_t > 25000000) {
+            if (info.motivo == WIFI_REASON_NO_AP_FOUND) return "REDE NÃO ACHADA";
+            if (info.motivo == WIFI_REASON_AUTH_FAIL || info.motivo == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                info.motivo == WIFI_REASON_AUTH_EXPIRE || info.motivo == WIFI_REASON_HANDSHAKE_TIMEOUT) return "SENHA ERRADA";
+            return casa_quedas ? "NÃO CONECTOU" : "SEM RESPOSTA";
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    passo("PROCURANDO", -1);
+    sinal_ler();
+    passo("CONECTADO", -1);
+    passo("FALANDO COM O GITHUB", -1);
     // o endereco de download do GitHub redireciona para um bem comprido: buffers maiores
     esp_http_client_config_t http = {.url = URL_GITHUB, .crt_bundle_attach = esp_crt_bundle_attach,
                                      .timeout_ms = 15000, .buffer_size = 4096, .buffer_size_tx = 4096};
@@ -274,10 +308,13 @@ const char *internet_atualizar(const char *versao, int (*passo)(const char *fase
         return "ARQUIVO ERRADO";
     }
     d.version[sizeof d.version - 1] = 0;
+    memcpy(info.nova, d.version, sizeof info.nova);
     if (numero_versao(d.version) <= numero_versao(versao)) { esp_https_ota_abort(h); return "JÁ ESTÁ ATUALIZADO"; }
     int total = esp_https_ota_get_image_size(h);
     esp_err_t e;
     while ((e = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+        info.lido_kb = esp_https_ota_get_image_len_read(h) / 1024; info.total_kb = total / 1024;
+        sinal_ler();
         int pct = total > 0 ? (int)((int64_t)esp_https_ota_get_image_len_read(h) * 100 / total) : -1;
         if (passo("BAIXANDO", pct)) { esp_https_ota_abort(h); return "CANCELADO"; }
     }
@@ -290,6 +327,19 @@ const char *internet_atualizar(const char *versao, int (*passo)(const char *fase
 // "NB88?\n" -> "NB88 versao"; "ENVIAR tamanho\n" -> "OK", dados em blocos de 4096 (um "." por bloco),
 // e no fim "PRONTO" ou "ERRO motivo". A assinatura e o SHA-256 sao conferidos por esp_ota_end.
 static void responder(const char *s) { tud_cdc_write_str(s); tud_cdc_write_flush(); }
+
+void atualiza_parar(void) {
+    if (servidor) { httpd_stop(servidor); servidor = NULL; }
+    // sair dos eventos antes de parar, para nao tentar reconectar
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, na_rede);
+    esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, na_rede);
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, na_casa);
+    esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, na_casa);
+    if (radio_iniciado) { esp_wifi_stop(); esp_wifi_deinit(); radio_iniciado = 0; }
+    if (interface) { esp_netif_destroy_default_wifi(interface); interface = NULL; }
+    com_ip = 0; casa_ip = 0; casa_quedas = 0; progresso = -1; erro = NULL;
+    memset(&info, 0, sizeof info);
+}
 
 int cabo_tratar(void) {
     static char linha[32]; static int nl;
