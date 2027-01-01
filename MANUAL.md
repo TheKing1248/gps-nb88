@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.12)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.13)
 
 ## Botões
 
@@ -88,12 +88,14 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.12 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.13 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
 **Enviar pelo Wi-Fi:** MENU > Aparelho > Enviar diagnóstico, conecte o celular na rede do GPS, abra 192.168.4.1,
-toque em **Diagnóstico** e compartilhe o arquivo baixado. Não há envio por Bluetooth.
+toque em **Baixar diagnóstico** e compartilhe o arquivo.
+O arquivo usa um espaço fixo de memória, que não cresce. Só o histórico da tela Diagnóstico fica gravado
+(até 1,6 KB); o botão **Apagar histórico salvo no GPS** remove. Não há envio por Bluetooth.
 
 - Quando notar um problema, abra MENU > Aparelho > **Diagnóstico** e aperte **OK**: fica um registro daquele momento.
 - Pegue o arquivo pela página do Wi-Fi ("Diagnóstico do aparelho"), pelo aplicativo, ou como `DIAG.TXT` no Modo USB.
@@ -110,4 +112,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.12 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.13 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
