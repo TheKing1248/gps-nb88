@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.13)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.14)
 
 ## Botões
 
@@ -57,6 +57,13 @@ MENU > Aparelho > Restauração, ou **ligar segurando Baixo**.
 
 Teclas e calibração da bateria nunca são apagadas.
 
+## Quantos pontos e áreas
+
+Até **2000 pontos** e **1000 áreas** (o que a memória do aparelho comporta). Quando encher, aparece
+**CHEIO! APAGUE ALGO**. Na primeira vez, a 5.14 copia os pontos e áreas que já existiam. Se voltar para
+uma versão antiga, ela mostra só o que havia antes da atualização.
+Com a memória dos pontos, a medição andando guarda um pouco menos de detalhe em caminhadas muito longas.
+
 ## Conferência dos arquivos
 
 - **Atualização:** o GPS confere SHA-256 e assinatura antes de instalar.
@@ -88,7 +95,7 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.13 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.14 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
@@ -112,4 +119,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.13 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.14 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
