@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.14)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.15)
 
 ## Botões
 
@@ -62,7 +62,15 @@ Teclas e calibração da bateria nunca são apagadas.
 Até **2000 pontos** e **1000 áreas** (o que a memória do aparelho comporta). Quando encher, aparece
 **CHEIO! APAGUE ALGO**. Na primeira vez, a 5.14 copia os pontos e áreas que já existiam. Se voltar para
 uma versão antiga, ela mostra só o que havia antes da atualização.
-Com a memória dos pontos, a medição andando guarda um pouco menos de detalhe em caminhadas muito longas.
+
+**Medir andando:** antes de começar, escolha de quantos em quantos metros gravar (1 a 200). A tela mostra quantos
+quilômetros cabem. Se a memória da caminhada encher, o GPS salva a área sozinho, avisa e encerra a medição.
+Fica salvo o resultado (área e perímetro), não o desenho do trajeto.
+
+## Segurança da página do Wi-Fi
+
+A página só responde pelo endereço `192.168.4.1`, e os envios só são aceitos vindos dela ou do aplicativo.
+Por isso, a partir da 5.15, use o aplicativo do computador da mesma versão (está no mesmo lançamento do GitHub).
 
 ## Conferência dos arquivos
 
@@ -95,7 +103,7 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.14 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.15 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
@@ -119,4 +127,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.14 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.15 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
