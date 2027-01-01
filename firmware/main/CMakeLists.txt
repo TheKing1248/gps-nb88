@@ -1,5 +1,5 @@
 idf_component_register(SRCS "main.c" "pendrive.c" "disco.c" "atualiza.c" INCLUDE_DIRS "."
-                       REQUIRES driver esp_adc esp_timer nvs_flash usb esp_driver_tsens
+                       REQUIRES driver esp_adc esp_timer nvs_flash usb esp_driver_tsens spi_flash
                                 app_update esp_app_format esp_wifi esp_netif esp_event esp_http_server
                                 esp_https_ota esp_http_client mbedtls)
 idf_component_get_property(tusb espressif__tinyusb COMPONENT_LIB)

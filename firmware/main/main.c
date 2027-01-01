@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.12 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.13 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -9,7 +9,10 @@
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "atualiza.h"
+#include "esp_app_desc.h"
 #include "esp_attr.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
 #include "esp_wifi.h"
 #include "esp_ota_ops.h"
 #include "esp_heap_caps.h"
@@ -29,7 +32,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.12"
+#define VERSAO "5.13"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -502,6 +505,7 @@ static void uso_cpu(int uso[2]) {
     }
     uso[0] = u[0]; uso[1] = u[1];
 }
+static int temp_max; // maior leitura desde que ligou
 static int temperatura(void) { // do proprio chip, nao do ambiente
     static temperature_sensor_handle_t h; static int falhou; float c = 0;
     if (!h && !falhou) {
@@ -509,6 +513,7 @@ static int temperatura(void) { // do proprio chip, nao do ambiente
         falhou = temperature_sensor_install(&cfg, &h) || temperature_sensor_enable(h);
     }
     if (!falhou) temperature_sensor_get_celsius(h, &c);
+    if ((int)c > temp_max) temp_max = (int)c;
     return (int)c;
 }
 static void barrinha(int y, const char *nome, int pct) {
@@ -1472,6 +1477,12 @@ static void tela_internet(void) {
     net_registrar(BRANCO, "LIGANDO O WI-FI");
     const char *falhou = internet_atualizar(VERSAO, internet_passo);
     const internet_t *i = internet_info();
+    nvs_handle_t nh; // guarda o resultado para o diagnostico
+    if (!nvs_open("nb88", NVS_READWRITE, &nh)) {
+        char r[96];
+        snprintf(r, sizeof r, "%s (versao %s, sinal %d, motivo %d)", falhou ? falhou : "instalada", VERSAO, i->sinal, i->motivo);
+        nvs_set_str(nh, "ultnet", r); nvs_commit(nh); nvs_close(nh);
+    }
     if (!falhou) {
         net_registrar(VERDE, "ASSINATURA E SHA-256 CONFERIDOS");
         linha_txt(232, VERDE, "REINICIANDO...");
@@ -1534,6 +1545,44 @@ static void partida_contar(void) {
     if (falha) { n = 0; nvs_get_u32(h, "falhas", &n); nvs_set_u32(h, "falhas", n + 1); nvs_set_u32(h, "ultfalha", r); }
     nvs_commit(h); nvs_close(h);
 }
+// chip, versoes guardadas, memoria e ajustes; nada de posicao, nome de rede ou senha
+static void diag_sistema(void) {
+    esp_chip_info_t c; esp_chip_info(&c);
+    uint32_t flash = 0; esp_flash_get_size(NULL, &flash);
+    const esp_app_desc_t *a = esp_app_get_description();
+    anexa(diag, sizeof diag, "chip: rev=%d nucleos=%d flash=%uMB idf=%s compilado=%s %s\r\n",
+          c.revision, c.cores, (unsigned)(flash >> 20), a->idf_ver, a->date, a->time);
+    static const char *const part[] = {"factory", "ota_0", "ota_1"};
+    static const char *const estado[] = {"nova", "aguardando_confirmacao", "confirmada", "invalida", "cancelada"};
+    for (int i = 0; i < 3; i++) {
+        const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, part[i]);
+        esp_app_desc_t d; esp_ota_img_states_t e = ESP_OTA_IMG_UNDEFINED;
+        if (!p || esp_ota_get_partition_description(p, &d)) { anexa(diag, sizeof diag, "particao %s: vazia\r\n", part[i]); continue; }
+        esp_ota_get_state_partition(p, &e);
+        anexa(diag, sizeof diag, "particao %s: versao=%.15s estado=%s\r\n", part[i], d.version, (unsigned)e < 5 ? estado[e] : "-");
+    }
+    anexa(diag, sizeof diag, "memoria: total=%u maior_bloco=%u\r\n",
+          (unsigned)heap_caps_get_total_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    nvs_stats_t n;
+    if (!nvs_get_stats(NULL, &n)) anexa(diag, sizeof diag, "memoria_de_dados: usadas=%u livres=%u total=%u\r\n",
+          (unsigned)n.used_entries, (unsigned)n.free_entries, (unsigned)n.total_entries);
+    anexa(diag, sizeof diag, "arquivos_bytes: pontos=%u/%u areas=%u/%u mapa=%u/%u\r\n", (unsigned)strlen(pts), (unsigned)sizeof pts,
+          (unsigned)strlen(ars), (unsigned)sizeof ars, (unsigned)strlen(kml), (unsigned)sizeof kml);
+    anexa(diag, sizeof diag, "bateria: %dmV %d%% fator=%d cabo=%d carregando=%d\r\n",
+          bateria_volts(), bateria_pct(), bat_fator, cabo(), carregando());
+    anexa(diag, sizeof diag, "temperatura: agora=%d maxima=%d\r\n", temperatura(), temp_max);
+    gps_t g = gps_ler();
+    anexa(diag, sizeof diag, "precisao: hdop=%.1f fix=%d\r\n", g.hdop, g.fix);
+    anexa(diag, sizeof diag, "tela_e_som: tema=%d cor=%d lcd_desliga=%d som=%d\r\n", tema, destaque, lcd_modo, som);
+    anexa(diag, sizeof diag, "medidas: fuso=%d formato=%d intervalo=%d\r\n", fuso, formato, intervalo);
+    nvs_handle_t h; char rede = 0, ult[96] = "nunca usada"; size_t t = sizeof ult, tr = 0;
+    if (!nvs_open("nb88", NVS_READONLY, &h)) {
+        rede = !nvs_get_str(h, "redessid", NULL, &tr) && tr > 1;
+        nvs_get_str(h, "ultnet", ult, &t);
+        nvs_close(h);
+    }
+    anexa(diag, sizeof diag, "internet: rede_cadastrada=%s ultima_tentativa=%s\r\n", rede ? "sim" : "nao", ult);
+}
 static void diag_gerar(void) {
     uint32_t partidas = 0, falhas = 0, ultfalha = 0;
     nvs_handle_t h;
@@ -1551,10 +1600,11 @@ static void diag_gerar(void) {
     anexa(diag, sizeof diag, "heap=%u heap_minimo=%u pilha_livre=%u\r\n", (unsigned)esp_get_free_heap_size(),
           (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
     anexa(diag, sizeof diag, "gps: bytes=%d frases=%d antena=%d chip=%.23s\r\n", g.bytes, g.frases, g.antena, g.ident);
-    anexa(diag, sizeof diag, "sistemas vistos/usados: %d/%d %d/%d %d/%d %d/%d %d/%d\r\n",
+    anexa(diag, sizeof diag, "satelites vistos/sinal maximo dB: gps=%d/%d beidou=%d/%d glonass=%d/%d galileo=%d/%d outros=%d/%d\r\n",
           g.v[0], g.f[0], g.v[1], g.f[1], g.v[2], g.f[2], g.v[3], g.f[3], g.v[4], g.f[4]);
     anexa(diag, sizeof diag, "ajustes: brilho=%d apaga=%d termica=%d pontos=%d areas=%d nomes=%d\r\n",
           brilho, apaga, termica, pontos.n, areas.n, nlista);
+    diag_sistema();
     anexa(diag, sizeof diag, "teclas:");
     for (int i = 0; i < N_TECLAS; i++) anexa(diag, sizeof diag, " %d=%04X", i, mapa[i]);
     estado_agora(s, sizeof s);
@@ -1945,7 +1995,7 @@ static int apagar_gravados(int tudo) {
     static const char *const chaves[] = {
         "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", // ajustes
         "pontos", "nomes", "figuras", "areas", "lista", "nlista", "senhatxt", "redessid", "redesenha", "registros",
-        "partidas", "falhas", "ultfalha", "senhawifi"};
+        "partidas", "falhas", "ultfalha", "senhawifi", "ultnet"};
     int n = tudo ? sizeof chaves / sizeof *chaves : 11;
     nvs_handle_t h;
     if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;

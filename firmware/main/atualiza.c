@@ -53,31 +53,52 @@ const char *somar(const char *const *nomes, const char *const *textos, int n) {
 }
 
 static const char PAGINA[] =
-    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-    "<title>GPS LandMeter</title><body style='font-family:sans-serif;padding:16px'>"
-    "<p style='font-size:20px'><a href=/diagnostico.txt>Diagnóstico</a> do aparelho (para pedir melhorias)</p><h2>Baixar os dados</h2><p><a href=/pontos.csv>Pontos (planilha)</a><p><a href=/areas.csv>Áreas (planilha)</a>"
-    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><p><a href=/sha256.txt>Códigos de conferência (SHA-256)</a><hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
-    "<input type=file id=a accept=.bin><p><button onclick=e() style='font-size:20px'>Enviar</button></p>"
-    "<p id=s></p><hr><h2>Trocar a senha do Wi-Fi</h2><p>8 a 19 letras ou números.</p>"
-    "<input id=n maxlength=19 autocapitalize=characters autocomplete=off> <button onclick=t()>Salvar senha</button><p id=r></p>"
-    "<hr><h2>Rede com internet</h2><p>Para o GPS baixar as atualizações sozinho (Wi-Fi de 2,4 GHz).</p>"
-    "<p><input id=g maxlength=32 placeholder='Nome da rede' autocomplete=off><p><input id=h type=password maxlength=63 placeholder='Senha da rede'>"
-    "<p><button onclick=w()>Salvar rede</button><p id=q></p><script>"
-    "function w(){fetch('/rede',{method:'POST',body:g.value+'\\n'+h.value}).then(x=>x.text()).then(x=>q.textContent=x)"
-    ".catch(()=>q.textContent='Falhou a conexao')}"
-    "function t(){fetch('/senha',{method:'POST',body:n.value.toUpperCase()}).then(q=>q.text()).then(x=>r.textContent=x)"
-    ".catch(()=>r.textContent='Falhou a conexao')}"
-    "function e(){var f=a.files[0];if(!f)return;var x=new XMLHttpRequest();x.open('POST','/atualizar');"
-    "x.upload.onprogress=function(p){s.textContent='Enviando '+Math.round(p.loaded*100/p.total)+'%'};"
+    "<!doctype html><html lang=pt-br><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>GPS LandMeter</title><style>"
+    ":root{--f:#f2f4f3;--c:#fff;--t:#17201c;--s:#5d6b64;--b:#dde3e0;--v:#0b7a46}"
+    "@media(prefers-color-scheme:dark){:root{--f:#0e1311;--c:#182019;--t:#e8eeea;--s:#9aa8a0;--b:#2a352e;--v:#22a565}}"
+    "*{box-sizing:border-box}body{margin:0;font:16px/1.45 system-ui,sans-serif;background:var(--f);color:var(--t)}"
+    "header{background:var(--v);color:#fff;padding:18px 16px}header h1{margin:0;font-size:22px}"
+    "main{max-width:520px;margin:auto;padding:12px}"
+    "section,details{background:var(--c);border:1px solid var(--b);border-radius:14px;padding:14px;margin:0 0 12px}"
+    "h2,summary{font-size:17px;font-weight:600;margin:0}summary{cursor:pointer}small{color:var(--s);display:block;margin:4px 0}"
+    "a.i{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid var(--b);color:inherit;text-decoration:none}"
+    "a.i:after{content:'\\2193';color:var(--v);font-weight:700}h2+a.i,small+a.i{margin-top:6px}"
+    "button,.bt{display:block;width:100%;padding:13px;margin-top:10px;border:0;border-radius:10px;background:var(--v);color:#fff;font:600 16px system-ui,sans-serif;text-align:center;text-decoration:none}"
+    "button.n{background:none;color:var(--t);border:1px solid var(--b)}"
+    "input{width:100%;padding:12px;margin-top:10px;border:1px solid var(--b);border-radius:10px;background:var(--f);color:var(--t);font-size:16px}"
+    "progress{width:100%;margin-top:10px;accent-color:var(--v)}p{margin:8px 0 0}</style>"
+    "<header><h1>GPS LandMeter</h1><div id=ver></div></header><main>"
+    "<section><h2>Meus dados</h2>"
+    "<a class=i href=/pontos.csv>Pontos (planilha)</a><a class=i href=/areas.csv>Áreas (planilha)</a>"
+    "<a class=i href=/pontos.kml>Mapa (Google Earth)</a><a class=i href=/sha256.txt>Códigos de conferência</a></section>"
+    "<section><h2>Diagnóstico</h2><small>Envie este arquivo para pedir melhorias. Não leva sua posição nem senhas.</small>"
+    "<a class=bt href=/diagnostico.txt>Baixar diagnóstico</a>"
+    "<button class=n onclick=z()>Apagar histórico salvo no GPS</button><p id=d></p></section>"
+    "<section><h2>Atualizar o GPS</h2><small>Escolha o arquivo nb88.bin.</small>"
+    "<input type=file id=a accept=.bin><button onclick=e()>Enviar atualização</button>"
+    "<progress id=p max=100 value=0 hidden></progress><p id=s></p></section>"
+    "<details><summary>Rede com internet</summary><small>Para o GPS baixar as atualizações sozinho (Wi-Fi de 2,4 GHz).</small>"
+    "<input id=g maxlength=32 placeholder='Nome da rede' autocomplete=off><input id=h type=password maxlength=63 placeholder='Senha da rede'>"
+    "<button onclick=w()>Salvar rede</button><p id=q></p></details>"
+    "<details><summary>Senha do Wi-Fi do GPS</summary><small>8 a 19 letras ou números.</small>"
+    "<input id=n maxlength=19 autocapitalize=characters autocomplete=off><button onclick=t()>Salvar senha</button><p id=r></p></details>"
+    "</main><script>"
+    "function env(u,c,o){fetch(u,{method:'POST',body:c}).then(x=>x.text()).then(x=>o.textContent=x).catch(()=>o.textContent='Falhou a conexão')}"
+    "function w(){env('/rede',g.value+'\\n'+h.value,q)}"
+    "function t(){env('/senha',n.value.toUpperCase(),r)}"
+    "function z(){if(confirm('Apagar o histórico de diagnóstico guardado no GPS? Baixe o arquivo antes.'))env('/apagar_registros','',d)}"
+    "function e(){var f=a.files[0];if(!f){s.textContent='Escolha o arquivo primeiro';return}var x=new XMLHttpRequest();x.open('POST','/atualizar');"
+    "p.hidden=false;x.upload.onprogress=function(v){var k=Math.round(v.loaded*100/v.total);p.value=k;s.textContent='Enviando '+k+'%'};"
     "x.onload=function(){s.textContent=x.responseText};"
-    "x.onerror=function(){s.textContent='Falhou a conexao'};x.send(f)}"
+    "x.onerror=function(){s.textContent='Falhou a conexão'};x.send(f)}"
     "</script>";
 
 static const char *instalada = "?";
 static esp_err_t pagina(httpd_req_t *r) {
     httpd_resp_set_type(r, "text/html");
-    char v[64];
-    snprintf(v, sizeof v, "<p>Versão instalada: <b>%s</b>", instalada);
+    char v[128]; // o atualizador do computador le "Versão instalada: <b>x</b>"
+    snprintf(v, sizeof v, "<script>ver.innerHTML='Versão instalada: <b>%.31s</b>'</script>", instalada);
     httpd_resp_sendstr_chunk(r, PAGINA);
     httpd_resp_sendstr_chunk(r, v);
     return httpd_resp_sendstr_chunk(r, NULL);
@@ -98,6 +119,19 @@ static esp_err_t baixar(httpd_req_t *r) {
     httpd_resp_set_type(r, d->tipo);
     httpd_resp_set_hdr(r, "Content-Disposition", d->anexo);
     return httpd_resp_send(r, d->texto, HTTPD_RESP_USE_STRLEN);
+}
+
+// o historico da tela DIAGNOSTICO e o unico dado de diagnostico gravado na memoria permanente
+static esp_err_t apagar_registros(httpd_req_t *r) {
+    nvs_handle_t n;
+    int ok = 0;
+    httpd_resp_set_type(r, "text/plain; charset=utf-8");
+    if (!nvs_open("nb88", NVS_READWRITE, &n)) {
+        esp_err_t e = nvs_erase_key(n, "registros");
+        ok = (!e || e == ESP_ERR_NVS_NOT_FOUND) && !nvs_commit(n);
+        nvs_close(n);
+    }
+    return httpd_resp_sendstr(r, ok ? "Histórico apagado." : "Não consegui apagar.");
 }
 
 static esp_err_t trocar_senha(httpd_req_t *r) {
@@ -236,6 +270,8 @@ const char *atualiza_iniciar(char senha[20], const char *versao, const char *pon
     httpd_register_uri_handler(s, &g); httpd_register_uri_handler(s, &u); httpd_register_uri_handler(s, &t);
     httpd_uri_t w = {.uri = "/rede", .method = HTTP_POST, .handler = salvar_rede};
     httpd_register_uri_handler(s, &w);
+    httpd_uri_t z = {.uri = "/apagar_registros", .method = HTTP_POST, .handler = apagar_registros};
+    httpd_register_uri_handler(s, &z);
     static const char *const nome[] = {"pontos.csv", "areas.csv", "pontos.kml", "diagnostico.txt"};
     const char *texto[] = {pontos, areas, kml, diag};
     static baixar_t conferencia = {"/sha256.txt", "text/plain; charset=utf-8", "attachment; filename=sha256.txt", NULL};
