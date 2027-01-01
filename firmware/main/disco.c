@@ -42,8 +42,8 @@ size_t virt_ler(virt_t *v, size_t de, void *b, size_t n) {
 #define ENTRADAS 64
 #define DADOS (RAIZ + 4)
 #define GRUPOS (SETORES - DADOS)
-#define GRAVADOS 40 // setores de dados que o computador pode reescrever
-typedef struct { uint8_t meta[DADOS * SETOR]; uint8_t g[GRAVADOS][SETOR]; uint16_t glba[GRAVADOS]; int ng;
+#define GRAVADOS 160 // setores de dados que o computador pode reescrever (alocados so quando gravados)
+typedef struct { uint8_t meta[DADOS * SETOR]; uint8_t *g[GRAVADOS]; uint16_t glba[GRAVADOS]; int ng, perdas;
                  arquivo_t arq[8]; uint16_t ini[8], usa[8]; int n; } disco_t;
 static disco_t *d;
 
@@ -57,7 +57,11 @@ static int fat_ver(const uint8_t *f, int c) {
     const uint8_t *p = f + c * 3 / 2;
     return c & 1 ? p[0] >> 4 | p[1] << 4 : p[0] | (p[1] & 0x0F) << 8;
 }
-void disco_soltar(void) { free(d); d = NULL; }
+void disco_soltar(void) {
+    if (d) for (int i = 0; i < d->ng; i++) free(d->g[i]);
+    free(d); d = NULL;
+}
+int disco_perdas(void) { return d ? d->perdas : 0; }
 int disco_montar(const arquivo_t *arq, int n) {
     disco_soltar();
     if (!(d = calloc(1, sizeof *d))) return 0;
@@ -97,13 +101,19 @@ void disco_gravar_setor(uint32_t lba, const uint8_t *b) {
     if (lba < DADOS) { memcpy(d->meta + lba * SETOR, b, SETOR); return; }
     int i = 0;
     while (i < d->ng && d->glba[i] != lba) i++;
-    if (i == GRAVADOS) { // cheio: descarta o mais antigo (o computador grava muito arquivo de controle)
-        memmove(d->g[0], d->g[1], (GRAVADOS - 1) * SETOR);
-        memmove(d->glba, d->glba + 1, (GRAVADOS - 1) * sizeof d->glba[0]);
-        i = --d->ng;
+    if (i == d->ng) { // setor novo: pede memoria; sem ela (ou cheio) reaproveita o mais antigo
+        uint8_t *novo = d->ng < GRAVADOS ? malloc(SETOR) : NULL;
+        if (!novo) {
+            d->perdas++;
+            if (!d->ng) return;
+            novo = d->g[0];
+            memmove(d->g, d->g + 1, (d->ng - 1) * sizeof d->g[0]);
+            memmove(d->glba, d->glba + 1, (d->ng - 1) * sizeof d->glba[0]);
+            i = --d->ng;
+        }
+        d->g[i] = novo; d->glba[i] = lba; d->ng++;
     }
-    memcpy(d->g[i], b, SETOR); d->glba[i] = lba;
-    if (i == d->ng) d->ng++;
+    memcpy(d->g[i], b, SETOR);
 }
 int disco_ler(const char *nome, char *saida, int max) {
     if (max < 1 || !d) return -1;

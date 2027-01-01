@@ -77,28 +77,45 @@ static const char PAGINA[] =
     "<a class=i href=/pontos.kml>Mapa (Google Earth)</a><a class=i href=/sha256.txt>Códigos de conferência</a></section>"
     "<section><h2>Diagnóstico</h2><small>Envie este arquivo para pedir melhorias. Não leva sua posição nem senhas.</small>"
     "<a class=bt href=/diagnostico.txt>Baixar diagnóstico</a>"
-    "<button class=n onclick=z()>Apagar histórico salvo no GPS</button><p id=d></p></section>"
+    "<button class=n onclick=z()>Apagar histórico salvo no GPS</button><p id=d aria-live=polite></p></section>"
     "<section><h2>Atualizar o GPS</h2><small>Escolha o arquivo nb88.bin.</small>"
-    "<input type=file id=a accept=.bin><button onclick=e()>Enviar atualização</button>"
-    "<progress id=p max=100 value=0 hidden></progress><p id=s></p></section>"
+    "<input type=file id=a accept=.bin aria-label='Arquivo de atualização'><button id=b onclick=e()>Enviar atualização</button>"
+    "<progress id=p max=100 value=0 hidden></progress><p id=s aria-live=polite></p></section>"
     "<details><summary>Rede com internet</summary><small>Para o GPS baixar as atualizações sozinho (Wi-Fi de 2,4 GHz).</small>"
-    "<input id=g maxlength=32 placeholder='Nome da rede' autocomplete=off><input id=h type=password maxlength=63 placeholder='Senha da rede'>"
-    "<button onclick=w()>Salvar rede</button><p id=q></p></details>"
+    "<input id=g maxlength=32 placeholder='Nome da rede' aria-label='Nome da rede' autocomplete=off><input id=h type=password maxlength=63 placeholder='Senha da rede' aria-label='Senha da rede'>"
+    "<button onclick=w()>Salvar rede</button><p id=q aria-live=polite></p></details>"
     "<details><summary>Senha do Wi-Fi do GPS</summary><small>8 a 19 letras ou números.</small>"
-    "<input id=n maxlength=19 autocapitalize=characters autocomplete=off><button onclick=t()>Salvar senha</button><p id=r></p></details>"
+    "<input id=n maxlength=19 aria-label='Nova senha do Wi-Fi do GPS' autocapitalize=characters autocomplete=off><button onclick=t()>Salvar senha</button><p id=r aria-live=polite></p></details>"
     "</main><script>"
-    "function env(u,c,o){fetch(u,{method:'POST',body:c}).then(x=>x.text()).then(x=>o.textContent=x).catch(()=>o.textContent='Falhou a conexão')}"
+    "function env(u,c,o){fetch(u,{method:'POST',headers:{'X-GPS':'1'},body:c}).then(x=>x.text()).then(x=>o.textContent=x).catch(()=>o.textContent='Falhou a conexão')}"
     "function w(){env('/rede',g.value+'\\n'+h.value,q)}"
     "function t(){env('/senha',n.value.toUpperCase(),r)}"
     "function z(){if(confirm('Apagar o histórico de diagnóstico guardado no GPS? Baixe o arquivo antes.'))env('/apagar_registros','',d)}"
-    "function e(){var f=a.files[0];if(!f){s.textContent='Escolha o arquivo primeiro';return}var x=new XMLHttpRequest();x.open('POST','/atualizar');"
-    "p.hidden=false;x.upload.onprogress=function(v){var k=Math.round(v.loaded*100/v.total);p.value=k;s.textContent='Enviando '+k+'%'};"
-    "x.onload=function(){s.textContent=x.responseText};"
-    "x.onerror=function(){s.textContent='Falhou a conexão'};x.send(f)}"
+    "function e(){var f=a.files[0];if(!f){s.textContent='Escolha o arquivo primeiro';return}"
+    "if(f.size<300||f.size>2097152){s.textContent='Este arquivo não é uma atualização do GPS';return}"
+    "f.slice(0,1).arrayBuffer().then(function(k){if(new Uint8Array(k)[0]!=233){s.textContent='Este arquivo não é uma atualização do GPS';return}"
+    "var x=new XMLHttpRequest();x.open('POST','/atualizar');x.setRequestHeader('X-GPS','1');b.disabled=true;p.hidden=false;"
+    "x.upload.onprogress=function(v){var k=Math.round(v.loaded*100/v.total);p.value=k;s.textContent='Enviando '+k+'%'};"
+    "x.onload=function(){s.textContent=x.responseText;b.disabled=x.status==200};"
+    "x.onerror=function(){s.textContent='Falhou a conexão. Veja o motivo na tela do GPS.';b.disabled=false};x.send(f)})}"
     "</script>";
 
 static const char *instalada = "?";
+// so atende quem abriu a pagina pelo endereco do GPS (outro site apontado para ca nao le os dados);
+// nos envios exige um cabecalho que uma pagina de outro site nao consegue mandar
+static int permitido(httpd_req_t *r, int envio) {
+    char h[24] = "";
+    int ok = !httpd_req_get_hdr_value_str(r, "Host", h, sizeof h) && (!strcmp(h, "192.168.4.1") || !strcmp(h, "192.168.4.1:80"));
+    if (ok && envio) ok = httpd_req_get_hdr_value_len(r, "X-GPS") > 0;
+    if (!ok) {
+        httpd_resp_set_status(r, "403 Forbidden");
+        httpd_resp_set_type(r, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(r, "Recusado. Abra http://192.168.4.1 (ou atualize o aplicativo do computador).");
+    }
+    return ok;
+}
 static esp_err_t pagina(httpd_req_t *r) {
+    if (!permitido(r, 0)) return ESP_FAIL;
     httpd_resp_set_type(r, "text/html");
     char v[128]; // o atualizador do computador le "Versão instalada: <b>x</b>"
     snprintf(v, sizeof v, "<script>ver.innerHTML='Versão instalada: <b>%.31s</b>'</script>", instalada);
@@ -118,6 +135,7 @@ static volatile int diag_baixado;
 int atualiza_diag_baixado(void) { return diag_baixado; }
 static esp_err_t baixar(httpd_req_t *r) {
     const baixar_t *d = r->user_ctx;
+    if (!permitido(r, 0)) return ESP_FAIL;
     if (d == &dados[3]) diag_baixado = 1;
     httpd_resp_set_type(r, d->tipo);
     httpd_resp_set_hdr(r, "Content-Disposition", d->anexo);
@@ -131,18 +149,20 @@ static esp_err_t baixar(httpd_req_t *r) {
 static esp_err_t apagar_registros(httpd_req_t *r) {
     nvs_handle_t n;
     int ok = 0;
+    if (!permitido(r, 1)) return ESP_FAIL;
     httpd_resp_set_type(r, "text/plain; charset=utf-8");
     if (!nvs_open("nb88", NVS_READWRITE, &n)) {
         esp_err_t e = nvs_erase_key(n, "registros");
         ok = (!e || e == ESP_ERR_NVS_NOT_FOUND) && !nvs_commit(n);
         nvs_close(n);
     }
-    return httpd_resp_sendstr(r, ok ? "Histórico apagado." : "Não consegui apagar.");
+    return httpd_resp_sendstr(r, ok ? "Histórico apagado. O arquivo novo sai na próxima vez que abrir o Wi-Fi." : "Não consegui apagar.");
 }
 
 static esp_err_t trocar_senha(httpd_req_t *r) {
     char s[20] = {0};
     size_t total = r->content_len, lido = 0;
+    if (!permitido(r, 1)) return ESP_FAIL;
     httpd_resp_set_type(r, "text/plain; charset=utf-8");
     if (total >= sizeof s) total = 0;
     while (lido < total) {
@@ -165,6 +185,7 @@ static esp_err_t trocar_senha(httpd_req_t *r) {
 static esp_err_t salvar_rede(httpd_req_t *r) {
     char s[100] = {0};
     size_t total = r->content_len, lido = 0;
+    if (!permitido(r, 1)) return ESP_FAIL;
     httpd_resp_set_type(r, "text/plain; charset=utf-8");
     if (total >= sizeof s) total = 0;
     while (lido < total) {
@@ -202,6 +223,12 @@ static esp_err_t receber(httpd_req_t *r) {
     const size_t cab = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
     const esp_partition_t *p = esp_ota_get_next_update_partition(NULL);
     size_t total = r->content_len, lido = 0;
+    if (!permitido(r, 1)) return ESP_FAIL;
+    if (progresso >= 0) { // ja ha um envio em andamento ou terminado: nao mexe na memoria de novo
+        httpd_resp_set_status(r, "409 Conflict");
+        httpd_resp_sendstr(r, "Ja existe um envio em andamento");
+        return ESP_FAIL;
+    }
     erro = NULL;
     if (!p || total < cab || total > p->size) return falha(r, "Tamanho de arquivo invalido");
     progresso = 0; // ja conta como envio: VOLTAR nao interrompe pela metade
@@ -257,8 +284,12 @@ const char *atualiza_iniciar(char senha[20], const char *versao, virt_t *const a
     if (nvs_open("nb88", NVS_READWRITE, &n)) return "MEMÓRIA";
     if (nvs_get_str(n, "senhatxt", senha, &tam) || !senha_ok(senha)) {
         uint32_t num = 0;
-        if (nvs_get_u32(n, "senhawifi", &num) || num >= 100000000u) num = esp_random() % 100000000u;
-        snprintf(senha, 20, "%08u", (unsigned)num);
+        if (!nvs_get_u32(n, "senhawifi", &num) && num < 100000000u) snprintf(senha, 20, "%08u", (unsigned)num); // de versao antiga
+        else { // 12 letras e numeros, sem os que se confundem (O/0, I/1)
+            static const char abc[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            for (int i = 0; i < 12; i++) senha[i] = abc[esp_random() & 31];
+            senha[12] = 0;
+        }
         if (nvs_set_str(n, "senhatxt", senha) || nvs_commit(n)) { nvs_close(n); return "MEMÓRIA"; }
     }
     nvs_close(n);

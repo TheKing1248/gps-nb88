@@ -20,6 +20,7 @@ size_t virt_ler(virt_t *v, size_t de, void *b, size_t n); // devolve quantos byt
 typedef struct { const char *nome; virt_t *v; } arquivo_t; // nome no formato 8.3: "PONTOS  CSV"
 int disco_montar(const arquivo_t *arq, int n); // 0 se faltou memoria
 void disco_soltar(void);
+int disco_perdas(void); // setores gravados pelo computador que nao couberam
 void disco_ler_setor(uint32_t lba, uint8_t *b);
 void disco_gravar_setor(uint32_t lba, const uint8_t *b);
 // copia o arquivo para saida (sempre termina em zero); devolve o tamanho ou -1
