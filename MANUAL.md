@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.8)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.10)
 
 ## Botões
 
@@ -23,6 +23,8 @@
 
 Ao terminar uma medição: **OK salva**, **Direita apaga**, **Voltar continua medindo**.
 
+Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e total medido. Uma tecla pula a abertura.
+
 ## MENU (engrenagem)
 
 | Grupo | O que tem |
@@ -30,7 +32,7 @@ Ao terminar uma medição: **OK salva**, **Direita apaga**, **Voltar continua me
 | Meus dados | Pontos, áreas andando, áreas por cantos, memória |
 | Conexões | Wi-Fi (celular), Baixar da internet, Modo USB |
 | Ajustes | Tela, GPS e medidas, Som, Energia, Sistema |
-| Aparelho | Sobre, Diagnóstico, Verificar memória, Restauração |
+| Aparelho | Sobre, Diagnóstico, Verificar memória, Restauração, Enviar diagnóstico |
 | Extras | Lanterna, Cobrinha |
 | Desligar | |
 
@@ -80,9 +82,12 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.8 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.10 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
+
+**Enviar pelo Wi-Fi:** MENU > Aparelho > Enviar diagnóstico, conecte o celular na rede do GPS, abra 192.168.4.1,
+toque em **Diagnóstico** e compartilhe o arquivo baixado. Não há envio por Bluetooth.
 
 - Quando notar um problema, abra MENU > Aparelho > **Diagnóstico** e aperte **OK**: fica um registro daquele momento.
 - Pegue o arquivo pela página do Wi-Fi ("Diagnóstico do aparelho"), pelo aplicativo, ou como `DIAG.TXT` no Modo USB.
@@ -99,4 +104,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.8 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.10 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
