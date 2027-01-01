@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.16)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.17)
 
 ## Botões
 
@@ -57,6 +57,23 @@ MENU > Aparelho > Restauração, ou **ligar segurando Baixo**.
 
 Teclas e calibração da bateria nunca são apagadas.
 
+## Menu MEDIR (botão do alfinete)
+
+| Item | O que faz |
+|---|---|
+| Marcar ponto | Salva a posição com um nome |
+| Mapa dos pontos | Mostra os pontos e as figuras |
+| Área andando | Mede a área dando a volta no terreno |
+| Área por cantos | Mede a área marcando os cantos |
+| Distância | Mede só o comprimento andado; fica salvo em Meus dados > Distâncias |
+| Altura e declive | Diferença de altura, inclinação (% e graus) e comprimento na rampa a partir de um ponto de partida |
+| Navegar | Ir até um ponto, Bússola, Minha posição e Satélites |
+
+**Satélites:** mostra quantos estão à vista e em uso por sistema, o céu visto de cima e, apertando OK, cada satélite com o sinal.
+**Barrinhas de sinal:** no alto da tela, de 0 a 5. Para medir, o ideal é 3 ou mais.
+**Preço por hectare:** em Ajustes > GPS e medidas. Com um preço definido, as telas de área mostram o valor em reais.
+**Altura e declive** usa a altitude do GPS, que erra alguns metros: só serve em trechos longos ou bem inclinados.
+
 ## Bússola e seta
 
 O aparelho não tem bússola magnética. O rumo vem do GPS e **só funciona andando** (acima de uns 2 km/h).
@@ -109,7 +126,7 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.16 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.17 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
@@ -133,4 +150,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.16 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.17 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
