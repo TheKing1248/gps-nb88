@@ -74,12 +74,14 @@ def enviar_wifi():
     antiga = re.search(r"Vers\S+ instalada: <b>([^<]*)", pagina)
     estado["msg"] = "Enviando pelo Wi-Fi (instalada: %s)..." % (antiga.group(1) if antiga else "?")
     pedido = urllib.request.Request(GPS + "/atualizar", data=dados, method="POST",
-                                    headers={"Content-Type": "application/octet-stream"})
+                                    headers={"Content-Type": "application/octet-stream", "X-GPS": "1"})
     try:
         with direto.open(pedido, timeout=180) as r:
             return r.read(500).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise ValueError(e.read(300).decode("utf-8", "replace"))
+    except OSError:  # o GPS fecha a conexao ao recusar: o motivo fica na tela dele
+        raise ValueError("o GPS recusou o arquivo ou a conexao caiu; veja o motivo na tela do GPS")
 
 
 class Serial:
@@ -167,14 +169,14 @@ def enviar_cabo():
             raise
         finally:
             s.fechar()
-    raise ValueError("nao achei o GPS no cabo: no GPS abra MODO USB e ligue o cabo")
+    raise ValueError("nao achei o GPS no cabo: no GPS abra MODO USB e ligue o cabo (se um envio acabou de falhar, espere 10 segundos)")
 
 
 def salvar_dados():
     """Baixa os arquivos do GPS e confere cada um com o SHA-256 que o GPS calculou."""
     def pegar(nome):
         with direto.open(GPS + "/" + nome, timeout=15) as r:
-            return r.read(200000)
+            return r.read(4 << 20)  # o mapa de 2000 pontos passa de 200 KB
     try:
         lista = pegar("sha256.txt")
         somas = dict(reversed(linha.split("  ", 1)) for linha in lista.decode().splitlines() if "  " in linha)
