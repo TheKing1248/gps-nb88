@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.5 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.6 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.5"
+#define VERSAO "5.6"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -1394,6 +1394,9 @@ static int usb_sair(int conectado) {
         antes = conectado;
         linha_txt(120, conectado ? VERDE : AMARELO, conectado ? "CONECTADO" : "LIGUE O CABO USB");
     }
+    static int pct_antes = -1;
+    int pct = atualiza_progresso();
+    if (pct != pct_antes) { pct_antes = pct; if (pct >= 0) linha_txt(190, AMARELO, "ATUALIZANDO %d%%", pct); }
     int m = ler_tecla();
     return e(m, VOLTAR);
 }
@@ -1463,6 +1466,7 @@ static void modo_pendrive(void) {
     disco_montar(disco, arq, 4);
     ret(0, 0, 240, 320, PRETO);
     linha_txt(30, AMARELO, "MODO USB");
+    linha_txt(240, BRANCO, "ATUALIZAR: USE O APP");
     linha_txt(296, BRANCO, "VOLTAR: SAIR");
     if (!pendrive(disco, usb_sair)) { free(disco); aviso("ERRO NO USB", VERMELHO); return; }
     // so troca a lista se o arquivo voltou com pelo menos um nome

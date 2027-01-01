@@ -6,3 +6,4 @@ int atualiza_progresso(void);                // -1 parado, 0..99 recebendo, 100 
 const char *atualiza_erro(void);             // ultimo erro de envio, ou NULL
 // entra na rede cadastrada e instala a versao do GitHub, se for mais nova; NULL = instalada (reiniciar)
 const char *internet_atualizar(const char *versao, int (*passo)(const char *fase, int pct)); // passo devolve 1 para cancelar
+int cabo_tratar(void); // atualizacao pela porta serial USB; 1 = gravou, reiniciar

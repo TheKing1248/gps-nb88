@@ -5,6 +5,7 @@
 #include "esp_app_format.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
+#include "tusb.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "freertos/FreeRTOS.h"
@@ -283,4 +284,66 @@ const char *internet_atualizar(const char *versao, int (*passo)(const char *fase
     if (e || !esp_https_ota_is_complete_data_received(h)) { esp_https_ota_abort(h); return "DOWNLOAD FALHOU"; }
     if (esp_https_ota_finish(h)) return "ASSINATURA INVÁLIDA"; // confere a assinatura antes de ativar
     return NULL;
+}
+
+/* ---------- atualizacao pelo cabo USB (porta serial) ---------- */
+// "NB88?\n" -> "NB88 versao"; "ENVIAR tamanho\n" -> "OK", dados em blocos de 4096 (um "." por bloco),
+// e no fim "PRONTO" ou "ERRO motivo". A assinatura e o SHA-256 sao conferidos por esp_ota_end.
+static void responder(const char *s) { tud_cdc_write_str(s); tud_cdc_write_flush(); }
+
+int cabo_tratar(void) {
+    static char linha[32]; static int nl;
+    static uint8_t bloco[4096]; static size_t nb, total, lido;
+    static esp_ota_handle_t h; static const esp_partition_t *p; static int recebendo;
+    static int64_t ultimo;
+    const size_t cab = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
+    const char *motivo = NULL;
+    if (recebendo && esp_timer_get_time() - ultimo > 10000000) motivo = "ERRO envio interrompido\n";
+    while (!motivo && tud_cdc_available()) {
+        ultimo = esp_timer_get_time();
+        if (!recebendo) {
+            int c = tud_cdc_read_char();
+            if (c == '\r') continue;
+            if (c != '\n') { if (nl < (int)sizeof linha - 1) linha[nl++] = c; else nl = 0; continue; }
+            linha[nl] = 0; nl = 0;
+            unsigned t = 0;
+            if (!strcmp(linha, "NB88?")) {
+                char r[48];
+                snprintf(r, sizeof r, "NB88 %.31s\n", esp_app_get_description()->version);
+                responder(r);
+            } else if (sscanf(linha, "ENVIAR %u", &t) == 1) {
+                p = esp_ota_get_next_update_partition(NULL);
+                if (!p || t < cab || t > p->size) responder("ERRO tamanho invalido\n");
+                else { total = t; lido = nb = 0; recebendo = 1; h = 0; progresso = 0; erro = NULL; responder("OK\n"); }
+            }
+            continue;
+        }
+        size_t falta = total - lido - nb, cabe = sizeof bloco - nb;
+        nb += tud_cdc_read(bloco + nb, falta < cabe ? falta : cabe);
+        if (nb < sizeof bloco && lido + nb < total) continue;
+        if (!lido) {
+            esp_app_desc_t d;
+            memcpy(&d, bloco + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof d);
+            if (bloco[0] != ESP_IMAGE_HEADER_MAGIC || strncmp(d.project_name, esp_app_get_description()->project_name, sizeof d.project_name))
+                { motivo = "ERRO arquivo nao e deste GPS\n"; break; }
+            // apaga aos poucos, para a USB nao ficar parada
+            if (esp_ota_begin(p, OTA_WITH_SEQUENTIAL_WRITES, &h)) { h = 0; motivo = "ERRO memoria\n"; break; }
+        }
+        if (esp_ota_write(h, bloco, nb)) { motivo = "ERRO ao gravar\n"; break; }
+        lido += nb; nb = 0;
+        progresso = (int)((uint64_t)lido * 99 / total);
+        if (lido < total) { responder("."); continue; }
+        recebendo = 0;
+        int ruim = esp_ota_end(h); h = 0;
+        if (ruim) motivo = "ERRO corrompido ou sem a assinatura certa\n";
+        else if (esp_ota_set_boot_partition(p)) motivo = "ERRO nao ativou\n";
+        else { progresso = 100; responder("PRONTO\n"); return 1; }
+    }
+    if (motivo) {
+        if (h) esp_ota_abort(h);
+        h = 0; recebendo = 0; progresso = -1; erro = "Falhou pelo cabo";
+        tud_cdc_read_flush();
+        responder(motivo);
+    }
+    return 0;
 }

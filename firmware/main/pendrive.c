@@ -3,22 +3,26 @@
 #include "esp_private/usb_phy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_system.h"
 #include "tusb.h"
 #include "pendrive.h"
+#include "atualiza.h"
 
 static uint8_t *disco;
 static volatile int ejetado;
 
 uint8_t const *tud_descriptor_device_cb(void) {
     static const tusb_desc_device_t d = {.bLength = sizeof d, .bDescriptorType = TUSB_DESC_DEVICE,
-        .bcdUSB = 0x0200, .bMaxPacketSize0 = 64, .idVendor = 0x303A, .idProduct = 0x4002, .bcdDevice = 0x0100,
+        .bcdUSB = 0x0200, .bDeviceClass = TUSB_CLASS_MISC, .bDeviceSubClass = MISC_SUBCLASS_COMMON,
+        .bDeviceProtocol = MISC_PROTOCOL_IAD, .bMaxPacketSize0 = 64, .idVendor = 0x303A, .idProduct = 0x4003, .bcdDevice = 0x0100,
         .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3, .bNumConfigurations = 1};
     return (uint8_t const *)&d;
 }
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     static const uint8_t c[] = {
-        TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN, 0, 100),
-        TUD_MSC_DESCRIPTOR(0, 0, 0x01, 0x81, 64)};
+        TUD_CONFIG_DESCRIPTOR(1, 3, 0, TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_MSC_DESC_LEN, 0, 100),
+        TUD_CDC_DESCRIPTOR(0, 0, 0x82, 8, 0x03, 0x83, 64), // interfaces 0 e 1: serial
+        TUD_MSC_DESCRIPTOR(2, 0, 0x01, 0x81, 64)};         // interface 2: pen drive
     return c;
 }
 uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
@@ -65,9 +69,13 @@ int pendrive(uint8_t *d, int (*sair)(int)) {
     TickType_t ult = 0;
     for (;;) {
         tud_task_ext(10, false);
+        if (cabo_tratar()) { // versao nova gravada: termina de responder e reinicia
+            for (int i = 0; i < 100; i++) { tud_task_ext(10, false); vTaskDelay(1); }
+            esp_restart();
+        }
         if (xTaskGetTickCount() - ult > pdMS_TO_TICKS(30)) {
             ult = xTaskGetTickCount();
-            if (sair(tud_mounted()) || ejetado) return 1;
+            if (sair(tud_mounted()) || (ejetado && atualiza_progresso() < 0)) return 1;
             vTaskDelay(1);
         }
     }
