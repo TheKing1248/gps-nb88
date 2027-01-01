@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.24)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.26)
 
 ## Botões
 
@@ -177,3 +177,18 @@ agora fica em MENU > Aparelho > Restaurar > Gravar pelo fio, com confirmação.
 Essas duas versões saíram com um defeito: nenhuma tecla responde. Não instale. A 5.24 volta à leitura do teclado
 que funciona. Quem ficou preso numa delas: apertar o reset (se a versão ainda não tinha sido confirmada, o GPS
 volta para a anterior) ou gravar pelo fio.
+
+## Voltar para a versão anterior sem depender das teclas (5.26)
+
+- **Depois de uma atualização:** o GPS pede a tecla OK para confirmar. Se nenhuma tecla do teclado for apertada em
+  90 segundos, ele volta sozinho para a versão anterior. O botão de ligar e a seta Cima não confirmam.
+- **A qualquer momento:** ligue o aparelho e continue segurando o botão de ligar. Aos 5 segundos aparece o aviso
+  "Voltar de versão" com o número da versão de destino e a contagem; aos 15 segundos o GPS volta. Soltar antes
+  cancela. Ele só volta para uma versão 5.24 ou mais nova (as anteriores não leem os dados de hoje, e a 5.22 e a
+  5.23 têm o teclado mudo); sem uma assim, vai para a versão de fábrica.
+- A 5.25 tinha essa função sem esses cuidados e não foi publicada.
+
+## Modo de gravação pelo fio sem abrir o aparelho
+
+A seta Cima está ligada ao mesmo pino do ponto GPIO0. Segurar Cima e dar um toque no reset (ou ligar segurando
+Cima) deve colocar o processador no modo de gravação, sem precisar da ponte. Ainda não foi testado.
