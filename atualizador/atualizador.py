@@ -170,20 +170,30 @@ def enviar_cabo():
     raise ValueError("nao achei o GPS no cabo: no GPS abra MODO USB e ligue o cabo")
 
 
-def diagnostico():
+def salvar_dados():
+    """Baixa os arquivos do GPS e confere cada um com o SHA-256 que o GPS calculou."""
+    def pegar(nome):
+        with direto.open(GPS + "/" + nome, timeout=15) as r:
+            return r.read(200000)
     try:
-        with direto.open(GPS + "/diagnostico.txt", timeout=10) as r:
-            dados = r.read(20000)
+        lista = pegar("sha256.txt")
+        somas = dict(reversed(linha.split("  ", 1)) for linha in lista.decode().splitlines() if "  " in linha)
+        arquivos = {}
+        for nome in ("pontos.csv", "areas.csv", "pontos.kml", "diagnostico.txt"):
+            arquivos[nome] = pegar(nome)
+            if hashlib.sha256(arquivos[nome]).hexdigest() != somas.get(nome):
+                raise ValueError("%s chegou diferente do original; tente de novo" % nome)
     except urllib.error.HTTPError:
-        raise ValueError("o firmware do GPS nao tem diagnostico (precisa da versao 5.7)")
+        raise ValueError("o firmware do GPS nao tem a conferencia (precisa da versao 5.12)")
     except OSError:
         raise ValueError("nao achei o GPS: abra WI-FI no GPS e entre na rede LandMeter-GPS")
-    pasta = os.path.join(os.path.expanduser("~"), "Downloads")
+    pasta = os.path.join(os.path.expanduser("~"), "Downloads", time.strftime("gps-nb88-%Y%m%d-%H%M%S"))
     os.makedirs(pasta, exist_ok=True)
-    caminho = os.path.join(pasta, time.strftime("diagnostico-gps-%Y%m%d-%H%M%S.txt"))
-    with open(caminho, "wb") as f:
-        f.write(dados)
-    return "Diagnostico salvo em " + caminho
+    arquivos["sha256.txt"] = lista
+    for nome, dados in arquivos.items():
+        with open(os.path.join(pasta, nome), "wb") as f:
+            f.write(dados)
+    return "Quatro arquivos conferidos e salvos em " + pasta
 
 
 def executar(funcao):
@@ -215,8 +225,8 @@ progress{width:100%}</style>
 <button onclick="p('wifi')">Enviar pelo Wi-Fi</button>
 <p><b>Cabo:</b> no GPS abra MODO USB e ligue o cabo USB.<br>
 <button onclick="p('cabo')">Enviar pelo cabo</button>
-<h3>Diagnostico (para pedir melhorias)</h3>
-<p>Com o computador na rede LandMeter-GPS: <button onclick="p('diag')">Salvar diagnostico do GPS</button>
+<h3>Dados do GPS (pontos, areas, mapa e diagnostico)</h3>
+<p>Com o computador na rede LandMeter-GPS: <button onclick="p('dados')">Salvar e conferir os arquivos</button>
 <p id=m></p><progress id=g max=100 value=0></progress>
 <p>Quando a tela do GPS voltar, aperte uma tecla. Sem isso a versao anterior volta.
 <script>
@@ -262,7 +272,7 @@ class Pagina(BaseHTTPRequestHandler):
         if n > MAXIMO:
             return self.responder(413, "text/plain", b"grande demais")
         corpo = self.rfile.read(n)
-        acoes = {"/github": baixar_github, "/wifi": enviar_wifi, "/cabo": enviar_cabo, "/diag": diagnostico,
+        acoes = {"/github": baixar_github, "/wifi": enviar_wifi, "/cabo": enviar_cabo, "/dados": salvar_dados,
                  "/arquivo": lambda: usar(corpo, "arquivo")}
         if self.path not in acoes:
             return self.responder(404, "text/plain", b"nao")
