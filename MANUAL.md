@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.20)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.21)
 
 ## Botões
 
@@ -33,7 +33,7 @@ Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e
 | Conexões | Wi-Fi pelo celular, Baixar da internet, Modo USB |
 | Ajustes | Tela, GPS e medidas, Som, Energia, Sistema |
 | Aparelho | Sobre o aparelho, Diagnóstico, Verificar memória, Restaurar, Enviar diagnóstico |
-| Extras | Lanterna (luz branca ou ultravioleta; Esquerda/Direita troca), Cobrinha |
+| Extras | Lanterna (luz branca ou ultravioleta; Esquerda/Direita troca), Calendário, Sol e lua (nascer e pôr do sol, fase da lua), Cobrinha |
 | Desligar | |
 
 ## Ajustes

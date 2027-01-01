@@ -1,4 +1,6 @@
-# Firmware alternativo para o GPS de mao LandMeter ZL190 Plus (placa NB-88_MB V2.2)
+# Custom Firmware LandMeter ZL190 Plus
+
+Firmware alternativo para o GPS de mao LandMeter ZL190 Plus (placa NB-88_MB V2.2).
 
 Firmware em portugues, escrito do zero em ESP-IDF, para o ESP32-S3 deste aparelho.
 Editado por Athos Borges.
