@@ -35,7 +35,7 @@
 #include "esp_partition.h"
 #include "esp_image_format.h"
 
-#define VERSAO "5.26"
+#define VERSAO "5.27"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -66,7 +66,12 @@ static uint16_t pintar(uint16_t c) {
     if (!tema) return c;
     return c == PRETO ? BRANCO : c == BRANCO ? PRETO : c == AMARELO ? 0x001F : c;
 }
+// A barra de cima esta na tela? Limpar a tela inteira tira; barra() poe de volta. Enquanto esta, ler_tecla()
+// a renova a cada segundo, em qualquer tela (antes, em varias telas ela so mudava ao entrar ou sair).
+static int barra_em_uso;
+static int64_t barra_em; // quando a barra foi desenhada pela ultima vez
 static void ret(int x, int y, int w, int h, uint16_t cor) {
+    if (x == 0 && y == 0 && w == 240 && h == 320) barra_em_uso = 0;
     cor = pintar(cor);
     static uint8_t linha[480];
     if (x < 0 || y < 0 || x + w > 240 || y + h > 320 || w <= 0 || h <= 0) return;
@@ -454,6 +459,7 @@ static int quente(void) { // 1 depois de 3 leituras seguidas acima do limite, um
 }
 static int usa_lupa; // a tela atual usa os botoes da lupa para zoom
 static int64_t ultima_tecla; // para apagar a tela por tempo
+static void barra(void);
 static int ler_tecla(void) {
     static int confirmada, engolir;
     static int desligando;
@@ -472,6 +478,7 @@ static int ler_tecla(void) {
     if (tecla_conhecida(m) && !confirmada) { confirmada = 1; esp_ota_mark_app_valid_cancel_rollback(); }
     // tela apagada por tempo sem tecla; a primeira tecla so acende
     int64_t agora = esp_timer_get_time(); int aperta = teclas() != 0;
+    if (barra_em_uso && !apagada && agora - barra_em > 1000000) barra(); // hora, sinal e carga em dia
     if (!ultima_tecla || aperta) ultima_tecla = agora;
     if (engolir) { if (!aperta) engolir = 0; return 0; }
     if (apagada && aperta) { apagada = 0; engolir = 1; brilho_aplicar(); return 0; }
@@ -603,6 +610,7 @@ static void item(int y, int alt, const char *s, int sel) { // linha de menu; a e
     ret(12 + n * 12, y, 228 - n * 12, 20, c);
 }
 static void barra(void) {
+    barra_em_uso = 1; barra_em = esp_timer_get_time(); // quem ja desenha a barra por conta propria adia a renovacao
     char s[44], t[24]; gps_t g = gps_ler();
     uint16_t bg = faixa(), fg = tema ? 0x0000 : 0xFFFF, dest = pintar(VERDE);
     ret(0, 0, 240, 2, bg); ret(0, 12, 240, 1, bg); ret(0, 23, 240, 1, bg);
@@ -637,7 +645,7 @@ static void barra(void) {
     ret(158, 14, 16, 1, BRANCO); ret(158, 21, 16, 1, BRANCO); ret(158, 15, 1, 6, BRANCO); ret(173, 15, 1, 6, BRANCO);
     ret(174, 14, 2, 2, bg); ret(174, 16, 2, 4, BRANCO); ret(174, 20, 2, 2, bg);
     ret(159, 15, w, 6, carga ? VERDE : pct > 20 ? BRANCO : VERMELHO); ret(159 + w, 15, 14 - w, 6, bg);
-    if (bat_modo == 0) snprintf(t, sizeof t, "%d%%%s", pct, carga ? " +" : ""); else snprintf(t, sizeof t, "%dMV", bateria_volts());
+    if (bat_modo == 0) snprintf(t, sizeof t, "%d%%%s", pct, carga ? " +" : ""); else snprintf(t, sizeof t, "%dMV%s", bateria_volts(), carga ? " +" : "");
     snprintf(s, sizeof s, "%-10.10s", t);
     texto(180, 13, s, 1, cb, bg);
 }
