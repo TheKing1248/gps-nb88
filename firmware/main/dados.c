@@ -2,8 +2,39 @@
 #include <string.h>
 #include "dados.h"
 
+#include <math.h>
 pontos_t pontos;
 areas_t areas;
+formas_t formas;
+
+int forma_inicio(int i) { int k = 0; for (int j = 0; j < i && j < MAXA; j++) k += formas.nv[j]; return k; }
+pos_t forma_pos(int k) { return (pos_t){formas.v[k].lat / 1e7, formas.v[k].lon / 1e7}; }
+static vert_t vert_de(pos_t p) { return (vert_t){(int32_t)lround(p.lat * 1e7), (int32_t)lround(p.lon * 1e7)}; }
+void forma_por(int i, const pos_t *v, int n) {
+    if (i < 0 || i >= MAXA) return;
+    int q = n > MAXVA ? MAXVA : n;
+    formas.nv[i] = 0;
+    if (q < 2 || formas.n + q > MAXV) return;
+    for (int k = 0; k < q; k++) formas.v[formas.n + k] = vert_de(v[q == n ? k : (int)((long long)k * (n - 1) / (q - 1))]);
+    formas.nv[i] = q; formas.n += q;
+}
+void forma_tirar(int i) {
+    if (i < 0 || i >= areas.n) return;
+    int ini = forma_inicio(i), q = formas.nv[i];
+    memmove(&formas.v[ini], &formas.v[ini + q], (formas.n - ini - q) * sizeof(vert_t));
+    memmove(&formas.nv[i], &formas.nv[i + 1], areas.n - i - 1);
+    formas.nv[areas.n - 1] = 0;
+    formas.n -= q;
+}
+void forma_canto_mudar(int k, pos_t p) { formas.v[k] = vert_de(p); }
+void forma_canto_tirar(int i, int k) {
+    memmove(&formas.v[k], &formas.v[k + 1], (formas.n - k - 1) * sizeof(vert_t));
+    formas.n--; formas.nv[i]--;
+}
+void forma_canto_repor(int i, int k, vert_t v) {
+    memmove(&formas.v[k + 1], &formas.v[k], (formas.n - k) * sizeof(vert_t));
+    formas.v[k] = v; formas.n++; formas.nv[i]++;
+}
 
 const char *nome_de(int i) { return pontos.nomes[pontos.nome[i] % MAXN]; }
 int nome_por(int i, const char *nome) {
@@ -33,8 +64,10 @@ void ponto_tirar(int i) {
 
 /* ---------- gravacao ---------- */
 #define COPIA (DADOS_AREA / 2)
-#define MARCA 0x3144424Eu // "NBD1"
-typedef struct { uint32_t marca, vez, npontos, nareas, crc; } cab_t;
+#define MARCA1 0x3144424Eu // "NBD1": ate a 5.21, sem o desenho das medidas
+#define MARCA 0x3244424Eu  // "NBD2"
+typedef struct { uint32_t marca, vez, npontos, nareas, crc, ncantos; } cab_t; // no NBD1 o cabecalho acaba em crc
+#define CAB1 20
 
 static uint32_t crc32(uint32_t c, const void *b, size_t n) {
     const uint8_t *p = b;
@@ -46,20 +79,28 @@ static uint32_t crc32(uint32_t c, const void *b, size_t n) {
     return ~c;
 }
 typedef struct { void *onde; size_t n; } parte_t;
-static int partes(parte_t p[5], uint32_t np, uint32_t na) {
+static int partes(parte_t p[7], const cab_t *c) {
+    uint32_t np = c->npontos, na = c->nareas;
     p[0] = (parte_t){pontos.p, np * sizeof(pos_t)};
     p[1] = (parte_t){pontos.nome, np};
     p[2] = (parte_t){pontos.figura, np};
     p[3] = (parte_t){pontos.nomes, sizeof pontos.nomes};
     p[4] = (parte_t){areas.a, na * sizeof(area_t)};
-    return 5;
+    if (c->marca == MARCA1) return 5;
+    p[5] = (parte_t){formas.nv, na};
+    p[6] = (parte_t){formas.v, c->ncantos * sizeof(vert_t)};
+    return 7;
 }
 static int cab_ler(int copia, cab_t *c) {
-    return !flash_ler(copia * COPIA, c, sizeof *c) && c->marca == MARCA && c->npontos <= MAXP && c->nareas <= MAXA;
+    if (flash_ler(copia * COPIA, c, sizeof *c)) return 0;
+    if (c->marca == MARCA1) c->ncantos = 0;
+    else if (c->marca != MARCA) return 0;
+    return c->npontos <= MAXP && c->nareas <= MAXA && c->ncantos <= MAXV;
 }
+static void formas_zerar(void) { formas.n = 0; memset(formas.nv, 0, sizeof formas.nv); }
 static int carregar(int copia, const cab_t *c) {
-    parte_t p[5]; int q = partes(p, c->npontos, c->nareas);
-    size_t onde = copia * COPIA + sizeof *c;
+    parte_t p[7]; int q = partes(p, c);
+    size_t onde = copia * COPIA + (c->marca == MARCA1 ? CAB1 : sizeof *c);
     uint32_t crc = 0;
     for (int i = 0; i < q; i++) {
         if (p[i].n && flash_ler(onde, p[i].onde, p[i].n)) return 0;
@@ -69,6 +110,11 @@ static int carregar(int copia, const cab_t *c) {
     if (crc != c->crc) return 0;
     pontos.n = c->npontos; areas.n = c->nareas;
     for (int i = 0; i < MAXN; i++) pontos.nomes[i][TAMI - 1] = 0;
+    // o desenho so vale se a soma dos cantos bater; senao as medidas ficam, sem desenho
+    uint32_t soma = 0;
+    for (uint32_t i = 0; i < c->nareas; i++) soma += formas.nv[i] > MAXVA ? MAXV + 1 : formas.nv[i];
+    if (c->marca == MARCA1 || soma != c->ncantos) formas_zerar();
+    else { formas.n = c->ncantos; memset(formas.nv + c->nareas, 0, MAXA - c->nareas); }
     return 1;
 }
 static int atual = -1; static uint32_t vez; // copia em uso
@@ -82,12 +128,13 @@ int dados_carregar(void) {
     }
     pontos.n = areas.n = 0;
     memset(pontos.nomes, 0, sizeof pontos.nomes);
+    formas_zerar();
     return 0;
 }
 int dados_salvar(void) {
     int k = atual == 0; // grava na outra copia
-    cab_t c = {MARCA, vez + 1, pontos.n, areas.n, 0};
-    parte_t p[5]; int q = partes(p, c.npontos, c.nareas);
+    cab_t c = {MARCA, vez + 1, pontos.n, areas.n, 0, formas.n};
+    parte_t p[7]; int q = partes(p, &c);
     size_t total = sizeof c;
     for (int i = 0; i < q; i++) { total += p[i].n; c.crc = crc32(c.crc, p[i].onde, p[i].n); }
     if (total > COPIA || flash_apagar(k * COPIA, (total + 4095) & ~(size_t)4095)) return 0;
@@ -103,6 +150,7 @@ int dados_salvar(void) {
 int dados_zerar(void) {
     if (flash_apagar(0, 4096) || flash_apagar(COPIA, 4096)) return 0;
     atual = -1; vez = 0; pontos.n = areas.n = 0;
+    formas_zerar();
     return 1;
 }
 

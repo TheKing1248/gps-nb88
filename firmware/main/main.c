@@ -33,8 +33,9 @@
 #include "pendrive.h"
 #include "dados.h"
 #include "esp_partition.h"
+#include "esp_image_format.h"
 
-#define VERSAO "5.21"
+#define VERSAO "5.22"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -182,11 +183,14 @@ static int teclas(void) {
     int m = 0;
     if (gpio_get_level(0)) gpio0_ok = 1;
     else if (gpio0_ok) m = 1 << 12;
+    // Uma coluna de cada vez em nivel baixo; as outras duas ficam soltas (entrada), nunca em nivel alto:
+    // com duas teclas da mesma fileira apertadas, uma saida em alto e outra em baixo entravam em curto
+    // pelas teclas e derrubavam a linha que segura a energia.
     for (int c = 0; c < 3; c++) {
-        aw_w(0x03, p1 | (7 & ~(1 << c)));
+        aw_w(0x05, 0x68 | (7 & ~(1 << c)));
         m |= (~aw_r(0x00) & 0x0F) << (c * 4);
     }
-    aw_w(0x03, p1);
+    aw_w(0x05, 0x68); // em repouso, as tres colunas em baixo
     uint8_t reg = 0, v;
     if (!i2c_master_write_read_device(I2C_NUM_0, 0x58, &reg, 1, &v, 1, 50) && (v & 0x20)) m |= 1 << 13;
     return m;
@@ -669,7 +673,7 @@ static void barrinha(int y, const char *nome, int pct) {
     snprintf(s, sizeof s, "%3d%% ", pct);
     texto(202, y, s, 1, BRANCO, PRETO);
 }
-static int uso_dados(void) { int p = pontos.n * 100 / MAXP, a = areas.n * 100 / MAXA; return p > a ? p : a; }
+static int uso_dados(void) { int p = pontos.n * 100 / MAXP, a = areas.n * 100 / MAXA, f = formas.n * 100 / MAXV; return p > a ? (p > f ? p : f) : a > f ? a : f; }
 static int ram_total(void) { return heap_caps_get_total_size(MALLOC_CAP_DEFAULT) / 1024; }
 static void rodape(void) {
     int uso[2]; uso_cpu(uso);
@@ -807,8 +811,12 @@ static int area_guardar(const pos_t *v, int n, double per, int modo) { // 1 se n
     if (n < (modo == 2 ? 2 : 3)) return 1; // modo 2 = so distancia: nao fecha a figura
     if (areas.n >= MAXA) { aviso(CHEIO, VERMELHO); return 0; }
     gps_t g = gps_ler();
+    forma_por(areas.n, v, n); // o desenho, para ver depois em Meus dados
     areas.a[areas.n++] = (area_t){modo == 2 ? 0 : area_m2(v, n), modo == 2 ? per : per + dist(v[n - 1], v[0]), n, g.ano, modo, g.d, g.mes, g.h, g.min};
-    if (!areas_salvar()) { areas.n--; aviso("ERRO AO SALVAR", VERMELHO); return 0; }
+    if (!areas_salvar()) {
+        areas.n--; formas.n -= formas.nv[areas.n]; formas.nv[areas.n] = 0;
+        aviso("ERRO AO SALVAR", VERMELHO); return 0;
+    }
     return 1;
 }
 #define NCAM 8000 // pontos de uma caminhada (ate 128 KB de RAM)
@@ -1342,6 +1350,7 @@ static void esperar_sair(void) {
     for (int m = 0; !e(m, OK) && !e(m, VOLTAR) && !e(m, ESQ); m = ler_tecla()) vTaskDelay(20);
 }
 static int contar_areas(int modo) { int c = 0; for (int i = 0; i < areas.n; i++) c += areas.a[i].modo == modo; return c; }
+static void tela_forma(int i);
 static void ver_areas(int modo) {
     int k = 0, confirma = 0, desenhar = 1;
     for (;;) {
@@ -1366,16 +1375,20 @@ static void ver_areas(int modo) {
                     if (preco) linha_txt(250, VERDE, "R$ %.2f", a.m2 / 10000 * preco);
                 }
                 linha_txt(227, BRANCO, "PONTOS %d", a.n);
-                linha_txt(273, BRANCO, confirma ? "DIREITA: APAGA!" : "DIREITA 2X: APAGAR");
+                ret(0, 272, 240, 48, PRETO);
+                texto(6, 274, formas.nv[i] ? "OK: VER O DESENHO" : "MEDIDA ANTIGA: SEM DESENHO", 1, formas.nv[i] ? VERDE : BRANCO, PRETO);
+                texto(6, 286, confirma ? "DIREITA DE NOVO: APAGA A MEDIDA!" : "DIREITA 2 VEZES: APAGAR", 1, confirma ? VERMELHO : BRANCO, PRETO);
             }
-            linha_txt(296, BRANCO, "VOLTAR: SAIR");
+            texto(6, 298, "CIMA/BAIXO: OUTRA     VOLTAR: SAIR", 1, BRANCO, PRETO);
         }
         int m = ler_tecla();
         if (e(m, VOLTAR) || e(m, ESQ)) return;
         if (m && total) {
             if (m == mapa[CIMA]) k = (k + total - 1) % total;
             if (m == mapa[BAIXO]) k = (k + 1) % total;
+            if (m == mapa[OK] && i >= 0) tela_forma(i);
             if (m == mapa[DIR] && confirma) {
+                forma_tirar(i);
                 memmove(&areas.a[i], &areas.a[i + 1], (areas.n - i - 1) * sizeof(area_t));
                 areas.n--; k = 0;
                 if (!areas_salvar()) aviso("ERRO AO SALVAR", VERMELHO);
@@ -1389,11 +1402,20 @@ static void ver_areas(int modo) {
 static void tela_memoria(void) {
     ret(0, 0, 240, 320, PRETO); barra();
     cabecalho("USO DE MEMÓRIA");
-    linha_txt(70, BRANCO, "PONTOS %d DE %d", pontos.n, MAXP);
-    linha_txt(96, BRANCO, "MEDIDAS %d DE %d", areas.n, MAXA);
-    linha_txt(134, BRANCO, "USADO: %d%%", uso_dados());
-    linha_txt(160, BRANCO, "RAM LIVRE %d KB", (int)(esp_get_free_heap_size() / 1024));
-    linha_txt(186, BRANCO, "FLASH TOTAL 16 MB");
+    linha_txt(56, BRANCO, "PONTOS %d DE %d", pontos.n, MAXP);
+    linha_txt(78, BRANCO, "MEDIDAS %d DE %d", areas.n, MAXA);
+    linha_txt(100, BRANCO, "DESENHOS: %d%%", formas.n * 100 / MAXV);
+    linha_txt(122, VERDE, "DADOS USADOS: %d%%", uso_dados());
+    // a flash de 16 MB: o que o sistema reserva (3 copias do programa, ajustes e dados) e o que sobra
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    esp_image_metadata_t md = {0};
+    esp_partition_pos_t pos = {.offset = p ? p->address : 0, .size = p ? p->size : 0};
+    int programa = p && !esp_image_get_metadata(&pos, &md) ? (int)(md.image_len / 1024) : 0;
+    linha_txt(152, AMARELO, "FLASH DE 16 MB");
+    if (programa) linha_txt(174, BRANCO, "PROGRAMA: %d KB", programa);
+    linha_txt(196, BRANCO, "RESERVADO: 6,6 MB");
+    linha_txt(218, BRANCO, "LIVRE: 9,4 MB");
+    linha_txt(248, BRANCO, "RAM LIVRE %d KB", (int)(esp_get_free_heap_size() / 1024));
     linha_txt(296, BRANCO, "VOLTAR: SAIR");
     esperar_sair();
 }
@@ -1597,13 +1619,16 @@ static void verificar_memoria(void) {
         comeco = 0;
         np++;
     }
-    for (int i = 0; i < areas.n; i++) {
+    na = areas.n;
+    for (int i = areas.n - 1; i >= 0; i--) {
         area_t a = areas.a[i];
-        if (!isfinite(a.m2) || !isfinite(a.per) || a.m2 < 0 || a.per < 0 || a.n < (a.modo == 2 ? 2 : 3)) { fora++; continue; }
-        areas.a[na++] = a;
+        if (isfinite(a.m2) && isfinite(a.per) && a.m2 >= 0 && a.per >= 0 && a.n >= (a.modo == 2 ? 2 : 3)) continue;
+        forma_tirar(i);
+        memmove(&areas.a[i], &areas.a[i + 1], (areas.n - i - 1) * sizeof(area_t));
+        areas.n--; fora++;
     }
     if (np != pontos.n) { pontos.n = np; ok &= pontos_salvar(); }
-    if (na != areas.n) { areas.n = na; ok &= areas_salvar(); }
+    if (na != areas.n) ok &= areas_salvar();
     ret(0, 0, 240, 320, PRETO); barra();
     cabecalho("VERIFICAR MEMÓRIA");
     linha_txt(100, BRANCO, "PONTOS CERTOS: %d", pontos.n);
@@ -2265,6 +2290,127 @@ static void mapa_pontos(void) {
     }
     usa_lupa = 0;
 }
+// contas de uma area por cantos refeitas depois de mexer num canto
+static void forma_recalcular(int i) {
+    static pos_t t[MAXVA];
+    int nv = formas.nv[i], ini = forma_inicio(i);
+    for (int k = 0; k < nv; k++) t[k] = forma_pos(ini + k);
+    double per = dist(t[nv - 1], t[0]);
+    for (int k = 1; k < nv; k++) per += dist(t[k - 1], t[k]);
+    areas.a[i].m2 = area_m2(t, nv); areas.a[i].per = per; areas.a[i].n = nv;
+}
+static int editar_canto(int i, int c) { // c: canto dentro da medida; 1 se mudou
+    static const char *op[] = {"TRAZER PARA CÁ", "APAGAR CANTO"};
+    int sel = 0, k = forma_inicio(i) + c;
+    for (;;) {
+        ret(0, 0, 240, 320, PRETO); barra();
+        cabecalho("CANTO %d DE %d", c + 1, formas.nv[i]);
+        for (int o = 0; o < 2; o++) item(110 + o * 30, 28, op[o], o == sel);
+        linha_txt(296, BRANCO, "OK    VOLTAR");
+        int m;
+        { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
+        if (e(m, VOLTAR)) return 0;
+        if (m == mapa[CIMA] || m == mapa[BAIXO]) sel = !sel;
+        if (m != mapa[OK]) continue;
+        gps_t g = gps_ler();
+        if (sel == 0 && !gps_bom(g)) { aviso("SEM SINAL BOM", VERMELHO); continue; }
+        if (sel == 1 && formas.nv[i] <= 3) { aviso("MÍNIMO 3 CANTOS", VERMELHO); continue; }
+        ret(0, 0, 240, 320, PRETO); barra();
+        linha_txt(80, AMARELO, sel == 0 ? "MOVER O CANTO?" : "APAGAR O CANTO?");
+        linha_txt(110, BRANCO, "A ÁREA É REFEITA");
+        linha_txt(220, AMARELO, "DIREITA: SIM");
+        linha_txt(250, BRANCO, "VOLTAR: NÃO");
+        int r;
+        do { vTaskDelay(20); r = ler_tecla(); } while (!e(r, DIR) && !e(r, VOLTAR));
+        if (e(r, VOLTAR)) continue;
+        area_t antes = areas.a[i]; vert_t canto = formas.v[k];
+        if (sel == 0) {
+            g = gps_ler();
+            if (!gps_bom(g)) { aviso("SEM SINAL BOM", VERMELHO); continue; }
+            forma_canto_mudar(k, (pos_t){g.lat, g.lon});
+        } else forma_canto_tirar(i, k);
+        forma_recalcular(i);
+        if (!areas_salvar()) { // desfaz
+            if (sel == 0) formas.v[k] = canto; else forma_canto_repor(i, k, canto);
+            areas.a[i] = antes;
+            aviso("ERRO AO SALVAR", VERMELHO);
+            continue;
+        }
+        aviso(sel == 0 ? "CANTO MOVIDO" : "CANTO APAGADO", VERDE);
+        return 1;
+    }
+}
+// desenho de uma medida salva: zoom, rolagem e, nas areas por cantos, mudar ou tirar um canto
+static void tela_forma(int i) {
+    static float X[MAXVA], Y[MAXVA];
+    if (!formas.nv[i]) { aviso("SEM DESENHO SALVO", AMARELO); return; }
+    int zoom = 1, marcado = 0, redesenha = 1, enquadrar = 1;
+    double cx = 0, cy = 0, base = 1;
+    usa_lupa = 1;
+    for (;;) {
+        area_t a = areas.a[i];
+        int nv = formas.nv[i], ini = forma_inicio(i);
+        int edita = a.modo == 1 && a.n == nv; // so as areas por cantos com todos os cantos guardados
+        if (enquadrar) {
+            double x, y, x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+            pos_t o = forma_pos(ini);
+            for (int k = 0; k < nv; k++) {
+                em_metros(o, forma_pos(ini + k), &x, &y);
+                X[k] = x; Y[k] = y;
+                x0 = fmin(x0, x); x1 = fmax(x1, x); y0 = fmin(y0, y); y1 = fmax(y1, y);
+            }
+            enquadrar = 0; zoom = 1; redesenha = 1;
+            base = fmin(220 / fmax(x1 - x0, 20), 140 / fmax(y1 - y0, 20));
+            cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
+            if (marcado >= nv) marcado = 0;
+        }
+        double esc = base * zoom;
+        if (redesenha) {
+            redesenha = 0;
+            ret(0, 0, 240, 320, PRETO); barra();
+            cabecalho("DESENHO  ZOOM %dX", zoom);
+            if (a.modo == 2) { linha_txt(48, VERDE, "ANDOU %.0f M", a.per); linha_txt(68, BRANCO, "%.3f KM", a.per / 1000); }
+            else { linha_txt(48, VERDE, "%.4f HA", a.m2 / 10000); linha_txt(68, BRANCO, "PERÍMETRO %.0f M", a.per); }
+            if (edita) linha_txt(88, BRANCO, "CANTO %d DE %d", marcado + 1, nv);
+            else if (a.n > nv) linha_txt(88, BRANCO, "DESENHO RESUMIDO");
+            else linha_txt(88, BRANCO, "%d PONTOS", nv);
+            for (int k = 1; k < nv; k++)
+                linha_mapa(120 + (X[k - 1] - cx) * esc, 188 - (Y[k - 1] - cy) * esc, 120 + (X[k] - cx) * esc, 188 - (Y[k] - cy) * esc, VERDE);
+            if (a.modo != 2 && nv > 2) // fechamento
+                linha_mapa(120 + (X[nv - 1] - cx) * esc, 188 - (Y[nv - 1] - cy) * esc, 120 + (X[0] - cx) * esc, 188 - (Y[0] - cy) * esc, AMARELO);
+            for (int k = 0; k < nv; k++) {
+                if (a.modo != 1 && k) continue; // andando: so o ponto de partida
+                double x = 120 + (X[k] - cx) * esc, y = 188 - (Y[k] - cy) * esc;
+                if (x >= 5 && x <= 234 && y >= VY0 + 5 && y <= VY1 - 5) {
+                    int r = edita && k == marcado ? 4 : 2;
+                    ret((int)x - r, (int)y - r, 2 * r + 1, 2 * r + 1, (edita && k == marcado) || (!edita && !k) ? VERMELHO : BRANCO);
+                }
+            }
+            texto(6, 272, "SETAS: ROLAR      LUPA: ZOOM", 1, BRANCO, PRETO);
+            if (edita) texto(6, 285, "ALFINETE: PRÓXIMO CANTO", 1, BRANCO, PRETO);
+            texto(6, 298, edita ? "OK: EDITAR CANTO  VOLTAR: SAIR" : "VOLTAR: SAIR", 1, BRANCO, PRETO);
+        }
+        int m = ler_tecla();
+        if (e(m, VOLTAR)) break;
+        if (m) {
+            double passo = 50 / esc;
+            if (m == mapa[CIMA]) { cy += passo; redesenha = 1; }
+            if (m == mapa[BAIXO]) { cy -= passo; redesenha = 1; }
+            if (m == mapa[ESQ]) { cx -= passo; redesenha = 1; }
+            if (m == mapa[DIR]) { cx += passo; redesenha = 1; }
+            if (m == mapa[MAIS] && zoom < 64) { zoom *= 2; redesenha = 1; }
+            if (m == mapa[MENOS] && zoom > 1) { zoom /= 2; redesenha = 1; }
+            if (m == mapa[MARCAR] && edita) { marcado = (marcado + 1) % nv; cx = X[marcado]; cy = Y[marcado]; redesenha = 1; }
+            if (m == mapa[OK] && edita) {
+                usa_lupa = 0;
+                if (editar_canto(i, marcado)) enquadrar = 1;
+                usa_lupa = 1; redesenha = 1;
+            }
+        }
+        vTaskDelay(20);
+    }
+    usa_lupa = 0;
+}
 // bateria em 5 gomos; carregando, os que faltam vao enchendo de baixo para cima
 static void carga_gomos(int pct, int carga, int no_cabo, int quadro) {
     int cheios = (pct + 10) / 20;
@@ -2510,6 +2656,64 @@ static int dia_da_semana(int d, int m, int a) { // 0 = domingo
     if (m < 3) a--;
     return (a + a / 4 - a / 100 + a / 400 + t[m - 1] + d) % 7;
 }
+static int dia_num(int a, int m, int d) { // dias desde 01/01/2000
+    a -= m <= 2;
+    int era = a / 400, yoe = a - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 730425;
+}
+static void dia_de(int num, int *a, int *m, int *d) {
+    int z = num + 730425, era = z / 146097, doe = z - era * 146097;
+    int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int mp = (5 * doy + 2) / 153;
+    *d = doy - (153 * mp + 2) / 5 + 1; *m = mp < 10 ? mp + 3 : mp - 9; *a = yoe + era * 400 + (*m <= 2);
+}
+// instante (dia juliano) da fase numero q desde a lua nova de 06/01/2000: q%4 = 0 nova, 1 crescente,
+// 2 cheia, 3 minguante. Formula de Meeus com os termos principais; erra poucos minutos.
+static double lua_fase_dj(int q) {
+    double k = q / 4.0, M = (2.5534 + 29.10535670 * k) * RAD, L = (201.5643 + 385.81693528 * k) * RAD,
+           F = (160.7108 + 390.67050284 * k) * RAD, dj = 2451550.09766 + 29.530588861 * k, c;
+    int f = ((q % 4) + 4) % 4;
+    if (f == 0) c = -0.40720 * sin(L) + 0.17241 * sin(M) + 0.01608 * sin(2 * L) + 0.01039 * sin(2 * F) + 0.00739 * sin(L - M) - 0.00514 * sin(L + M);
+    else if (f == 2) c = -0.40614 * sin(L) + 0.17302 * sin(M) + 0.01614 * sin(2 * L) + 0.01043 * sin(2 * F) + 0.00734 * sin(L - M) - 0.00515 * sin(L + M);
+    else {
+        double w = 0.00306 - 0.00038 * cos(M) + 0.00026 * cos(L);
+        c = -0.62801 * sin(L) + 0.17172 * sin(M) - 0.01183 * sin(L + M) + 0.00862 * sin(2 * L) + 0.00804 * sin(2 * F) + 0.00454 * sin(L - M)
+            + (f == 1 ? w : -w);
+    }
+    return dj + c;
+}
+static double dj_local(int num, double hora_local) { return num + 2451544.5 + (hora_local - fuso) / 24; } // 01/01/2000 0h UTC = 2451544,5
+// ponto do ciclo da lua, de 0 (nova) a 1, numa hora local do dia
+static double lua_ciclo(int num, double hora_local) {
+    double t = dj_local(num, hora_local);
+    int q = (int)floor((t - 2451550.09766) / 29.530588861 * 4) - 1;
+    while (lua_fase_dj(q + 1) <= t) q++; // q: ultima fase que ja passou
+    while (lua_fase_dj(q) > t) q--;
+    double a = lua_fase_dj(q), b = lua_fase_dj(q + 1);
+    return (((q % 4) + 4) % 4 + (t - a) / (b - a)) / 4;
+}
+// a lua muda de fase nesse dia (hora local)? devolve 0 nova, 1 crescente, 2 cheia, 3 minguante; -1 se nao
+static int lua_vira(int num) {
+    double t0 = dj_local(num, 0);
+    int q = (int)floor((t0 - 2451550.09766) / 29.530588861 * 4);
+    for (int k = q - 1; k <= q + 2; k++) {
+        double t = lua_fase_dj(k);
+        if (t >= t0 && t < t0 + 1) return ((k % 4) + 4) % 4;
+    }
+    return -1;
+}
+static void lua_marca(int cx, int cy, int fase, int sul) { // luazinha de 7 pontos
+    static const int8_t w[] = {1, 2, 3, 3, 3, 2, 1};
+    uint16_t clara = 0xFFE1, escura = tema ? 0x8410 : 0x4208;
+    for (int y = -3; y <= 3; y++) {
+        int l = w[y + 3];
+        ret(cx - l, cy + y, 2 * l + 1, 1, fase == 2 ? clara : escura);
+        if (fase == 1 || fase == 3) { // metade clara: no sul a crescente fica clara a esquerda
+            int esquerda = (fase == 1) == (sul != 0);
+            ret(esquerda ? cx - l : cx, cy + y, l + 1, 1, clara);
+        }
+    }
+}
 static void tela_calendario(void) {
     static const char *const MES[] = {"JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO",
                                       "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"};
@@ -2532,6 +2736,8 @@ static void tela_calendario(void) {
                     ret(x, y - 4, 32, 28, VERDE);
                     texto(x + 4, y, t, 2, sobre(), pintar(VERDE));
                 } else texto(x + 4, y, t, 2, col ? BRANCO : VERMELHO, PRETO);
+                int fase = lua_vira(dia_num(a, m, d));
+                if (fase >= 0) lua_marca(x + 16, y + 23, fase, g.lat < 0);
                 if (++col == 7) { col = 0; lin++; }
             }
             ret(0, 274, 240, 10, PRETO);
@@ -2569,7 +2775,9 @@ static double sol_hora(int dia_ano, double lat, double lon, int nascer) {
 static void tela_sol_lua(void) {
     static const char *const FASE[] = {"NOVA", "CRESCENTE", "QUARTO CRESCENTE", "GIBOSA CRESCENTE",
                                        "CHEIA", "GIBOSA MINGUANTE", "QUARTO MINGUANTE", "MINGUANTE"};
-    int antes = -1;
+    static const char *const VIRA[] = {"LUA NOVA", "QUARTO CRESCENTE", "LUA CHEIA", "QUARTO MINGUANTE"};
+    static const char *const SEM[] = {"DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB"};
+    int antes = -1, desl = 0; // desl: dias a frente (ou atras) de hoje
     ret(0, 0, 240, 320, PRETO);
     for (;;) {
         barra();
@@ -2581,35 +2789,38 @@ static void tela_sol_lua(void) {
             linha_txt(120, BRANCO, "AGUARDANDO A DATA");
             linha_txt(144, BRANCO, "DO GPS...");
         } else {
-            int a = 2000 + g.ano, dia_ano = g.d;
-            for (int m = 1; m < g.mes; m++) dia_ano += dias_do_mes(m, a);
-            linha_txt(56, AMARELO, "SOL  %02d/%02d/%04d", g.d, g.mes, a);
+            int hoje = dia_num(2000 + g.ano, g.mes, g.d), num = hoje + desl, a, m, d;
+            dia_de(num, &a, &m, &d);
+            int dia_ano = num - dia_num(a, 1, 1) + 1;
+            linha_txt(54, AMARELO, "%02d/%02d/%04d %s%s", d, m, a, SEM[dia_da_semana(d, m, a)], desl ? "" : " HOJE");
             if (!tem_pos) {
-                linha_txt(80, BRANCO, "SEM POSIÇÃO AINDA");
-                linha_txt(104, BRANCO, ""); linha_txt(128, BRANCO, "");
+                linha_txt(76, BRANCO, "SEM POSIÇÃO AINDA");
+                linha_txt(98, BRANCO, ""); linha_txt(120, BRANCO, "");
             } else {
                 double n = sol_hora(dia_ano, g.lat, g.lon, 1), p = sol_hora(dia_ano, g.lat, g.lon, 0);
-                if (n < 0 || p < 0) { linha_txt(80, BRANCO, "NÃO NASCE OU NÃO"); linha_txt(104, BRANCO, "SE PÕE HOJE"); linha_txt(128, BRANCO, ""); }
+                if (n < 0 || p < 0) { linha_txt(76, BRANCO, "SOL NÃO NASCE OU"); linha_txt(98, BRANCO, "NÃO SE PÕE"); linha_txt(120, BRANCO, ""); }
                 else {
                     int nm = (int)(n * 60 + 0.5) % 1440, pm = (int)(p * 60 + 0.5) % 1440, dur = (pm - nm + 1440) % 1440;
-                    linha_txt(80, BRANCO, "NASCE  %02d:%02d", nm / 60, nm % 60);
-                    linha_txt(104, BRANCO, "SE PÕE %02d:%02d", pm / 60, pm % 60);
-                    linha_txt(128, BRANCO, "DIA DE %dH %02dMIN", dur / 60, dur % 60);
+                    linha_txt(76, BRANCO, "SOL NASCE  %02d:%02d", nm / 60, nm % 60);
+                    linha_txt(98, BRANCO, "SOL SE PÕE %02d:%02d", pm / 60, pm % 60);
+                    linha_txt(120, BRANCO, "DIA DE %dH %02dMIN", dur / 60, dur % 60);
                 }
             }
-            // lua: dias desde a lua nova de 06/01/2000 18:14 UTC
-            int a2 = a, m2 = g.mes;
-            if (m2 < 3) { a2--; m2 += 12; }
-            double dj = 365.0 * a2 + a2 / 4 - a2 / 100 + a2 / 400 + (153 * (m2 - 3) + 2) / 5 + g.d + 1721118.5 + (g.h - fuso + g.min / 60.0) / 24;
-            double idade = fmod(dj - 2451550.26, 29.530588853);
-            if (idade < 0) idade += 29.530588853;
-            double ang = idade / 29.530588853 * 6.283185307, luz_pct = (1 - cos(ang)) * 50;
-            linha_txt(164, AMARELO, "LUA");
-            linha_txt(188, BRANCO, "%s", FASE[(int)(idade / 29.530588853 * 8 + 0.5) % 8]);
-            linha_txt(212, BRANCO, "ILUMINADA %.0f%%", luz_pct);
-            linha_txt(236, BRANCO, "IDADE %.0f DIAS", idade);
+            // lua desse dia: agora, se for hoje; ao meio-dia nos outros dias
+            double ciclo = lua_ciclo(num, desl ? 12 : g.h + g.min / 60.0), ang = ciclo * 6.283185307;
+            linha_txt(146, AMARELO, "%s", FASE[(int)(ciclo * 8 + 0.5) % 8]);
+            linha_txt(168, BRANCO, "ILUMINADA %.0f%%", (1 - cos(ang)) * 50);
+            // as proximas quatro viradas de fase
+            texto(6, 194, "PRÓXIMAS LUAS:", 1, AMARELO, PRETO);
+            for (int k = num, lin = 0; lin < 4 && k < num + 40; k++) {
+                int f = lua_vira(k);
+                if (f < 0) continue;
+                int a2, m2, d2; dia_de(k, &a2, &m2, &d2);
+                char l[40]; snprintf(l, sizeof l, "%02d/%02d %s %-17s", d2, m2, SEM[dia_da_semana(d2, m2, a2)], VIRA[f]);
+                texto(6, 208 + lin++ * 12, l, 1, BRANCO, PRETO);
+            }
             // desenho: no hemisferio sul a parte clara fica do outro lado
-            int cx = 204, cy = 276, r = 18, sul = g.lat < 0;
+            int cx = 212, cy = 224, r = 18, sul = g.lat < 0;
             for (int y = -r; y <= r; y++) {
                 int w = (int)sqrt((double)(r * r - y * y)), corte = (int)lround(w * cos(ang));
                 int x0 = ang < 3.141592654 ? corte : -w, x1 = ang < 3.141592654 ? w : -corte; // trecho claro
@@ -2617,11 +2828,18 @@ static void tela_sol_lua(void) {
                 ret(cx - w, cy + y, 2 * w + 1, 1, tema ? 0x8410 : 0x4208);
                 if (x1 > x0) ret(cx + x0, cy + y, x1 - x0 + 1, 1, 0xFFE1); // amarelo que o tema claro nao troca
             }
+            texto(6, 262, "ESQ/DIR: DIA      CIMA/BAIXO: SEMANA", 1, BRANCO, PRETO);
+            texto(6, 276, "OK: HOJE", 1, BRANCO, PRETO);
         }
         linha_txt(296, BRANCO, "VOLTAR: SAIR");
         int k = 0;
         for (int t = 0; t < 1500 && !k; t++) { vTaskDelay(20); k = ler_tecla(); if (t % 50 == 49) barra(); } // refaz a cada 30 s
         if (e(k, VOLTAR)) return;
+        if (e(k, DIR)) desl++; else if (e(k, ESQ)) desl--;
+        else if (k == mapa[CIMA]) desl += 7; else if (k == mapa[BAIXO]) desl -= 7;
+        else if (k == mapa[OK]) desl = 0;
+        if (desl > 3650) desl = 3650;
+        if (desl < -3650) desl = -3650;
     }
 }
 static void grupo_extras(void) {
