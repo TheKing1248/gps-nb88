@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.15)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.16)
 
 ## Botões
 
@@ -23,7 +23,7 @@
 
 Ao terminar uma medição: **OK salva**, **Direita apaga**, **Voltar continua medindo**.
 
-Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e total medido. Uma tecla pula a abertura.
+Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e total medido. As duas duram 5 segundos e têm uma barrinha de progresso; uma tecla pula a abertura.
 
 ## MENU (engrenagem)
 
@@ -56,6 +56,12 @@ MENU > Aparelho > Restauração, ou **ligar segurando Baixo**.
 - **Firmware de fábrica:** volta à versão antiga gravada pelo fio.
 
 Teclas e calibração da bateria nunca são apagadas.
+
+## Bússola e seta
+
+O aparelho não tem bússola magnética. O rumo vem do GPS e **só funciona andando** (acima de uns 2 km/h).
+- **Medir > Bússola:** o alto da tela é para onde você anda; o N vermelho mostra o norte.
+- **Ir até um ponto:** a seta amarela mostra para que lado virar. Parado, aparece "ANDE".
 
 ## Quantos pontos e áreas
 
@@ -103,7 +109,7 @@ No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atuali
 A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
 
 - **Cabo:** no GPS, MENU > Conexões > Modo USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
-- O cabo precisa do firmware 5.15 ou mais novo e **ainda não foi testado no aparelho**.
+- O cabo precisa do firmware 5.16 ou mais novo e **ainda não foi testado no aparelho**.
 
 ## Diagnóstico (para pedir melhorias)
 
@@ -127,4 +133,4 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 
 ## Ainda não testado no aparelho
 
-A versão 5.15 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.16 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
