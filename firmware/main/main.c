@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.15 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.16 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,7 +34,7 @@
 #include "dados.h"
 #include "esp_partition.h"
 
-#define VERSAO "5.15"
+#define VERSAO "5.16"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -220,8 +220,7 @@ static void desligar(void) {
     medicao_guardar();
     led46(0);
     esp_wifi_stop(); // sem efeito se o Wi-Fi nao estiver ligado
-    tela_despedida();
-    vTaskDelay(2500);
+    tela_despedida(); // dura 5 segundos
     while (teclas()) vTaskDelay(50);
     p1 = 0; aw_w(0x03, 0);
     vTaskDelay(1000);
@@ -241,7 +240,8 @@ static void modo_gravacao(void) {
 }
 
 /* ---------- GPS ---------- */
-typedef struct { double lat, lon, alt, hdop; int fix, sats, d, mes, ano, h, min, frases, vistos, sinal, bytes, v[5], f[5], antena; char ident[24]; int64_t quando; } gps_t;
+typedef struct { double lat, lon, alt, hdop; int fix, sats, d, mes, ano, h, min, frases, vistos, sinal, bytes, v[5], f[5], antena; char ident[24]; int64_t quando;
+                 double rumo, vel; int64_t rumo_em; } gps_t; // rumo em graus e velocidade em m/s; rumo_em: quando o rumo foi medido
 static gps_t gps = {.hdop = 99.9}; // escrito so pela tarefa do GPS
 static portMUX_TYPE trava = portMUX_INITIALIZER_UNLOCKED;
 static gps_t gps_ler(void) {
@@ -289,6 +289,12 @@ static void nmea(char *l, gps_t *g) {
         else if (strstr(f[4], "ANTENNA OPEN")) g->antena = 2;
         else if (strstr(f[4], "ANTENNA SHORT")) g->antena = 3;
     } else if (!strcmp(f[0] + 3, "RMC") && n > 9 && strlen(f[1]) >= 6 && strlen(f[9]) == 6) {
+        // rumo do movimento: so vale andando (parado, o GPS nao sabe para onde o aparelho aponta)
+        double nos = *f[7] ? atof(f[7]) : 0, rumo = *f[8] ? atof(f[8]) : -1;
+        if (f[2][0] == 'A' && nos >= 0 && nos < 2000) {
+            g->vel = nos * 0.514444;
+            if (g->vel >= 0.5 && rumo >= 0 && rumo < 360) { g->rumo = rumo; g->rumo_em = esp_timer_get_time(); }
+        }
         int t = atoi(f[1]), d = atoi(f[9]);
         g->h = t / 10000; g->min = t / 100 % 100;
         if (d / 10000 < 1 || d / 10000 > 31 || d / 100 % 100 < 1 || d / 100 % 100 > 12) return;
@@ -658,6 +664,8 @@ static void linha_txt(int y, uint16_t cor, const char *fmt, ...) {
     if (6 + n * 12 < 240) ret(6 + n * 12, y, 234 - n * 12, 20, PRETO);
 }
 static int gps_bom(gps_t g) { return g.fix && g.hdop < 4; }
+static int rumo_vale(gps_t g) { return g.fix && g.rumo_em && esp_timer_get_time() - g.rumo_em < 3000000; }
+static const char *const RUMOS[] = {"N", "NE", "L", "SE", "S", "SO", "O", "NO"};
 
 #define CHEIO "CHEIO! APAGUE ALGO"
 static int areas_salvar(void) { return dados_salvar(); }
@@ -694,6 +702,37 @@ static void linha(int x0, int y0, int x1, int y1, uint16_t cor) {
         if (e2 >= dy) { err += dy; x0 += sx; }
         if (e2 <= dx) { err += dx; y0 += sy; }
     }
+}
+static void elipse(int cx, int cy, int a, int b, double giro, uint16_t cor);
+// seta a partir do centro; 0 grau aponta para o alto da tela, crescendo no sentido do relogio
+static void seta(int cx, int cy, int r, double graus, uint16_t cor) {
+    double a = graus * RAD, s = sin(a), c = cos(a);
+    int px = cx + (int)lround(r * s), py = cy - (int)lround(r * c);
+    linha(cx - (int)lround(r * 0.6 * s), cy + (int)lround(r * 0.6 * c), px, py, cor);
+    for (int k = -1; k <= 1; k += 2) {
+        double b = a + k * 2.6; // as duas abas da ponta
+        linha(px, py, px + (int)lround(r * 0.45 * sin(b)), py - (int)lround(r * 0.45 * cos(b)), cor);
+    }
+}
+// na tela IR ATE: para que lado virar (alto da tela = para onde a pessoa esta andando)
+static void seta_alvo(int vale, int fix, double graus) {
+    ret(70, 152, 100, 96, PRETO);
+    elipse(120, 200, 44, 44, 0, vale ? VERDE : BRANCO);
+    if (vale) seta(120, 200, 34, graus, AMARELO);
+    else texto(108, 195, fix ? "ANDE" : "----", 1, BRANCO, PRETO);
+    texto(6, 266, vale ? "SIGA A SETA                       " : "ANDE: A SETA MOSTRA O CAMINHO     ", 1, BRANCO, PRETO);
+}
+// bussola pelo GPS: as letras giram e o alto da tela e para onde a pessoa anda
+static void bussola_desenhar(int rumo, int vale, int tem) {
+    ret(30, 82, 180, 180, PRETO);
+    elipse(120, 172, 80, 80, 0, vale ? VERDE : BRANCO);
+    static const char *const pc[] = {"N", "L", "S", "O"};
+    if (tem)
+        for (int k = 0; k < 4; k++) {
+            double a = (k * 90 - rumo) * RAD;
+            texto(120 + (int)lround(62 * sin(a)) - 6, 172 - (int)lround(62 * cos(a)) - 10, pc[k], 2, k ? BRANCO : VERMELHO, PRETO);
+        }
+    seta(120, 172, 40, 0, vale ? AMARELO : BRANCO);
 }
 static void mapinha(const pos_t *v, int n, int cantos) {
     ret(MAPA_X - 2, mapa_y - 2, MAPA_L + 6, mapa_a + 6, PRETO);
@@ -975,8 +1014,7 @@ static void marcar(void) {
 }
 // cima/baixo escolhe o ponto; DIREITA duas vezes apaga
 static void ir_ate(void) {
-    static const char *rumos[] = {"N", "NE", "L", "SE", "S", "SO", "O", "NO"};
-    int i = 0, confirma = 0; int64_t ult = 0;
+    int i = 0, confirma = 0, seta_antes = -999; int64_t ult = 0;
     ret(0, 0, 240, 320, PRETO);
     for (;;) {
         int m = ler_tecla();
@@ -988,7 +1026,7 @@ static void ir_ate(void) {
                 ponto_tirar(i);
                 i = 0;
                 if (!pontos_salvar()) aviso("ERRO AO SALVAR", VERMELHO);
-                ret(0, 26, 240, 294, PRETO);
+                ret(0, 26, 240, 294, PRETO); seta_antes = -999;
             }
             confirma = m == mapa[DIR] && !confirma;
             ult = 0;
@@ -1005,12 +1043,15 @@ static void ir_ate(void) {
                 linha_txt(56, BRANCO, "PONTO %02d DE %02d", i + 1, pontos.n);
                 linha_txt(80, AMARELO, "%s", nome_de(i));
                 if (g.fix) {
-                    linha_txt(106, VERDE, "DIST %.0f M", hypot(x, y));
-                    linha_txt(132, VERDE, "RUMO %d° %s", az, rumos[(az + 22) % 360 / 45]);
-                } else { linha_txt(106, VERMELHO, "SEM SINAL"); linha_txt(132, PRETO, ""); }
-                linha_txt(180, BRANCO, "LAT %.6f", pontos.p[i].lat);
-                linha_txt(204, BRANCO, "LON %.6f", pontos.p[i].lon);
-                linha_txt(252, BRANCO, confirma ? "DIREITA: APAGA!" : "DIREITA 2X APAGA");
+                    linha_txt(104, VERDE, "DIST %.0f M", hypot(x, y));
+                    linha_txt(128, VERDE, "RUMO %d° %s", az, RUMOS[(az + 22) % 360 / 45]);
+                } else { linha_txt(104, VERMELHO, "SEM SINAL"); linha_txt(128, PRETO, ""); }
+                int vale = rumo_vale(g), chave = !g.fix ? -2 : vale ? ((az - (int)g.rumo + 720) % 360) / 3 : -1;
+                if (chave != seta_antes) { seta_antes = chave; seta_alvo(vale, g.fix, az - g.rumo); }
+                char s[48];
+                snprintf(s, sizeof s, "LAT %.6f  LON %.6f      ", pontos.p[i].lat, pontos.p[i].lon);
+                texto(6, 252, s, 1, BRANCO, PRETO);
+                texto(6, 280, confirma ? "DIREITA DE NOVO: APAGA O PONTO!  " : "DIREITA 2 VEZES: APAGAR O PONTO  ", 1, confirma ? VERMELHO : BRANCO, PRETO);
                 linha_txt(296, BRANCO, "VOLTAR: SAIR");
             }
         }
@@ -1018,6 +1059,28 @@ static void ir_ate(void) {
     }
 }
 
+static void tela_bussola(void) {
+    int antes = -999; int64_t ult = 0;
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        int m = ler_tecla();
+        if (e(m, VOLTAR) || e(m, ESQ) || e(m, OK)) return;
+        if (esp_timer_get_time() - ult > 400000) {
+            ult = esp_timer_get_time();
+            barra();
+            linha_txt(30, AMARELO, "BÚSSOLA (GPS)");
+            gps_t g = gps_ler();
+            int vale = rumo_vale(g), r = (int)(g.rumo + 0.5) % 360;
+            if (vale) linha_txt(56, VERDE, "RUMO %d° %s", r, RUMOS[(r + 22) % 360 / 45]);
+            else linha_txt(56, BRANCO, g.fix ? "ANDE PARA MEDIR" : "SEM SINAL");
+            linha_txt(268, BRANCO, "VELOC %.1f KM/H", g.fix ? g.vel * 3.6 : 0.0);
+            int chave = vale ? r / 2 : g.rumo_em ? -1 : -2; // parado: fica o ultimo rumo, sem destaque
+            if (chave != antes) { antes = chave; bussola_desenhar(r, vale, g.rumo_em != 0); }
+            linha_txt(296, BRANCO, "VOLTAR: SAIR");
+        }
+        vTaskDelay(15);
+    }
+}
 static void esperar_sair(void) {
     for (int m = 0; !e(m, OK) && !e(m, VOLTAR) && !e(m, ESQ); m = ler_tecla()) vTaskDelay(20);
 }
@@ -1625,7 +1688,7 @@ static void diag_sistema(void) {
           bateria_volts(), bateria_pct(), bat_fator, cabo(), carregando());
     anexa(diag, sizeof diag, "temperatura: agora=%d maxima=%d\r\n", temperatura(), temp_max);
     gps_t g = gps_ler();
-    anexa(diag, sizeof diag, "precisao: hdop=%.1f fix=%d\r\n", g.hdop, g.fix);
+    anexa(diag, sizeof diag, "precisao: hdop=%.1f fix=%d rumo=%.0f vel=%.1fm/s rumo_valido=%d\r\n", g.hdop, g.fix, g.rumo, g.vel, rumo_vale(g));
     anexa(diag, sizeof diag, "tela_e_som: tema=%d cor=%d lcd_desliga=%d som=%d\r\n", tema, destaque, lcd_modo, som);
     anexa(diag, sizeof diag, "medidas: fuso=%d formato=%d passo=%dm\r\n", fuso, formato, passo_m);
     nvs_handle_t h; char rede = 0, ult[96] = "nunca usada"; size_t t = sizeof ult, tr = 0;
@@ -1967,23 +2030,27 @@ static int resumo(char info[][40], int desligando) {
     else if (!desligando) snprintf(info[n++], 40, "VÁ PARA UM LOCAL ABERTO");
     return n;
 }
+// barrinha que enche em 5 segundos, na abertura e no desligamento
+static void barra_progresso(int pode_pular) {
+    ret(39, 278, 162, 10, BRANCO); ret(40, 279, 160, 8, PRETO);
+    for (int i = 1; i <= 40; i++) {
+        ret(42, 281, i * 156 / 40, 4, VERDE);
+        vTaskDelay(pdMS_TO_TICKS(125));
+        if (pode_pular && (teclas() & ~(1 << 13))) break;
+    }
+}
 static void tela_abertura(void) {
     char info[4][40];
     abertura_desenhar("ZL190 PLUS", info, resumo(info, 0));
-    ret(39, 278, 162, 10, BRANCO); ret(40, 279, 160, 8, PRETO);
     while (teclas() & ~(1 << 13)) vTaskDelay(20);
-    for (int i = 1; i <= 40; i++) {
-        ret(42, 281, i * 156 / 40, 4, VERDE);
-        vTaskDelay(60);
-        if (teclas() & ~(1 << 13)) break; // qualquer tecla (menos a de ligar) pula
-    }
+    barra_progresso(1); // qualquer tecla (menos a de ligar) pula
     while (teclas()) vTaskDelay(20);
     ret(0, 0, 240, 320, PRETO);
 }
 static void tela_despedida(void) {
     char info[4][40];
     abertura_desenhar("DESLIGANDO", info, resumo(info, 1));
-    centrado(278, "ATÉ LOGO!", 1, VERDE);
+    barra_progresso(0);
 }
 // no cabo e "desligado": um toque em LIGAR mostra a carga, segurar liga
 static void tela_carga(void) {
@@ -2159,12 +2226,12 @@ void app_main(void) {
     }
     // dois menus: o alfinete (medir e posicao) e a engrenagem (o resto, em grupos)
     static const char *medir_nome[] = {"MARCAR PONTO", "MAPA DOS PONTOS", "MEDIR ANDANDO", "MEDIR POR CANTOS",
-                                       "IR ATÉ UM PONTO", "MINHA POSIÇÃO"};
+                                       "IR ATÉ UM PONTO", "MINHA POSIÇÃO", "BÚSSOLA"};
     static const char *menu_nome[] = {"MEUS DADOS", "CONEXÕES", "AJUSTES", "APARELHO", "EXTRAS", "DESLIGAR"};
     int pin = tela_gps(0); // liga ja mostrando o sinal
     int sel_medir = 0, sel_menu = 0;
     for (;;) {
-        int r = pin ? menu_escolher("MEDIR", medir_nome, 6, &sel_medir) : menu_escolher("MENU", menu_nome, 6, &sel_menu);
+        int r = pin ? menu_escolher("MEDIR", medir_nome, 7, &sel_medir) : menu_escolher("MENU", menu_nome, 6, &sel_menu);
         if (r == -1) { pin = tela_gps(0); continue; } // volta a tela inicial
         if (r == -2) { tela_salvos(); continue; }
         if (r == -3) { pin = !pin; if (!pin) sel_menu = 0; continue; } // alfinete: abre ou troca
@@ -2175,7 +2242,8 @@ void app_main(void) {
             else if (r == 2) medir(0);
             else if (r == 3) medir(1);
             else if (r == 4) ir_ate();
-            else pin = tela_gps(1);
+            else if (r == 5) pin = tela_gps(1);
+            else tela_bussola();
         } else {
             if (r == 0) tela_salvos();
             else if (r == 1) grupo_conexoes(0);
