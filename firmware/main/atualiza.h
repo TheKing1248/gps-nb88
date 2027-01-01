@@ -11,4 +11,6 @@ int cabo_tratar(void); // atualizacao pela porta serial USB; 1 = gravou, reinici
 typedef struct { char rede[33], ip[16], nova[32]; int sinal, lido_kb, total_kb, motivo, quedas; } internet_t;
 const internet_t *internet_info(void);
 int atualiza_diag_baixado(void);             // 1 depois que o arquivo de diagnostico foi pedido
+// lista no formato do sha256sum ("soma  nome") dos arquivos gerados; ate 4
+const char *somar(const char *const *nomes, const char *const *textos, int n);
 void atualiza_parar(void); // desliga o Wi-Fi (ponto de acesso ou rede) e deixa pronto para ligar de novo

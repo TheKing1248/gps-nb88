@@ -17,6 +17,7 @@
 #include "esp_random.h"
 #include "nvs.h"
 #include "esp_wifi.h"
+#include "mbedtls/sha256.h"
 
 static volatile int progresso = -1;
 static const char *volatile erro;
@@ -38,11 +39,24 @@ static int senha_ok(const char *s) {
     return 1;
 }
 
+const char *somar(const char *const *nomes, const char *const *textos, int n) {
+    static char s[400];
+    size_t k = 0;
+    s[0] = 0;
+    for (int i = 0; i < n && i < 4; i++) {
+        unsigned char h[32];
+        mbedtls_sha256((const unsigned char *)textos[i], strlen(textos[i]), h, 0);
+        for (int j = 0; j < 32 && k < sizeof s; j++) k += snprintf(s + k, sizeof s - k, "%02x", h[j]);
+        if (k < sizeof s) k += snprintf(s + k, sizeof s - k, "  %s\n", nomes[i]);
+    }
+    return s;
+}
+
 static const char PAGINA[] =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
     "<title>GPS LandMeter</title><body style='font-family:sans-serif;padding:16px'>"
     "<p style='font-size:20px'><a href=/diagnostico.txt>Diagnóstico</a> do aparelho (para pedir melhorias)</p><h2>Baixar os dados</h2><p><a href=/pontos.csv>Pontos (planilha)</a><p><a href=/areas.csv>Áreas (planilha)</a>"
-    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
+    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><p><a href=/sha256.txt>Códigos de conferência (SHA-256)</a><hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
     "<input type=file id=a accept=.bin><p><button onclick=e() style='font-size:20px'>Enviar</button></p>"
     "<p id=s></p><hr><h2>Trocar a senha do Wi-Fi</h2><p>8 a 19 letras ou números.</p>"
     "<input id=n maxlength=19 autocapitalize=characters autocomplete=off> <button onclick=t()>Salvar senha</button><p id=r></p>"
@@ -222,6 +236,12 @@ const char *atualiza_iniciar(char senha[20], const char *versao, const char *pon
     httpd_register_uri_handler(s, &g); httpd_register_uri_handler(s, &u); httpd_register_uri_handler(s, &t);
     httpd_uri_t w = {.uri = "/rede", .method = HTTP_POST, .handler = salvar_rede};
     httpd_register_uri_handler(s, &w);
+    static const char *const nome[] = {"pontos.csv", "areas.csv", "pontos.kml", "diagnostico.txt"};
+    const char *texto[] = {pontos, areas, kml, diag};
+    static baixar_t conferencia = {"/sha256.txt", "text/plain; charset=utf-8", "attachment; filename=sha256.txt", NULL};
+    conferencia.texto = somar(nome, texto, 4);
+    httpd_uri_t c256 = {.uri = conferencia.uri, .method = HTTP_GET, .handler = baixar, .user_ctx = &conferencia};
+    httpd_register_uri_handler(s, &c256);
     for (int i = 0; i < 4; i++) {
         httpd_uri_t a = {.uri = dados[i].uri, .method = HTTP_GET, .handler = baixar, .user_ctx = &dados[i]};
         httpd_register_uri_handler(s, &a);

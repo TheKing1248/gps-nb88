@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.11 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.12 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.11"
+#define VERSAO "5.12"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -1606,10 +1606,13 @@ static void modo_pendrive(void) {
     gerar_arquivos();
     anexa(txt, sizeof txt, "# Nomes dos pontos: um por linha, ate 30, com 18 letras cada.\r\n# Salve, ejete o disco e aperte VOLTAR no GPS.\r\n");
     for (int i = 0; i < nlista; i++) anexa(txt, sizeof txt, "%s\r\n", lista[i]);
-    arquivo_t arq[] = {{"LISTA   TXT", txt}, {"PONTOS  CSV", pts}, {"AREAS   CSV", ars}, {"PONTOS  KML", kml}, {"DIAG    TXT", diag}};
+    static const char *const nome[] = {"PONTOS.CSV", "AREAS.CSV", "PONTOS.KML", "DIAG.TXT"};
+    const char *conteudo[] = {pts, ars, kml, diag};
+    arquivo_t arq[] = {{"LISTA   TXT", txt}, {"PONTOS  CSV", pts}, {"AREAS   CSV", ars}, {"PONTOS  KML", kml}, {"DIAG    TXT", diag},
+                       {"SHA256  TXT", somar(nome, conteudo, 4)}};
     uint8_t *disco = malloc(DISCO);
     if (!disco) { aviso("SEM MEMÓRIA", VERMELHO); return; }
-    disco_montar(disco, arq, 5);
+    disco_montar(disco, arq, 6);
     ret(0, 0, 240, 320, PRETO);
     linha_txt(30, AMARELO, "MODO USB");
     linha_txt(240, BRANCO, "ATUALIZAR: USE O APP");
