@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.5)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.6)
 
 ## Botões
 
@@ -51,6 +51,14 @@ Na mesma página dá para baixar pontos, áreas e o mapa (KML), e trocar a senha
 Nos dois caminhos o GPS confere o SHA-256 e a assinatura antes de instalar; arquivo corrompido é recusado.
 A senha da rede fica guardada no aparelho sem criptografia.
 
+## Atualizar pelo computador (aplicativo)
+
+No Mac, dois cliques em `atualizador/Atualizar GPS.command` (no Windows, `Atualizar GPS.bat`; precisa do Python 3).
+A página que abre baixa a versão do GitHub (ou aceita um arquivo) e envia pelo **Wi-Fi** do GPS ou pelo **cabo USB**.
+
+- **Cabo:** no GPS, MENU > MODO USB, ligue o cabo e clique em "Enviar pelo cabo". No Windows: `py -m pip install pyserial`.
+- O cabo precisa do firmware 5.6 ou mais novo e **ainda não foi testado no aparelho**.
+
 ## Bateria
 
 - No cabo e desligado aparece a bateria. Um toque em Ligar mostra a porcentagem; segurar liga.
@@ -62,4 +70,4 @@ MENU > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha, até 30), s
 
 ## Ainda não testado no aparelho
 
-A versão 5.5 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+A versão 5.6 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.

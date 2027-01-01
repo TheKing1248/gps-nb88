@@ -10,6 +10,7 @@ Editado por Athos Borges.
 - Area andando ou por cantos (ha, alqueire goiano, m2, perimetro), com desenho na tela.
 - Pontos com nome, mapa com figuras separadas e navegacao ate um ponto.
 - Atualizacao assinada e download dos dados pelo Wi-Fi do proprio aparelho.
+- Aplicativo para atualizar pelo computador (pasta `atualizador`), por Wi-Fi ou cabo USB.
 - Modo USB (pendrive), carga e calibracao da bateria, protecao termica, cobrinha.
 
 Como usar: [MANUAL.md](MANUAL.md). Hardware: [HARDWARE.md](HARDWARE.md). Testes: [TESTES.md](TESTES.md).
