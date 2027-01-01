@@ -93,8 +93,12 @@ class Serial:
             return
         import termios, tty
         self.s, self.fd = None, os.open(porta, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        tty.setraw(self.fd)
-        termios.tcflush(self.fd, termios.TCIOFLUSH)
+        try:
+            tty.setraw(self.fd)
+            termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except Exception as e:  # termios.error nao e OSError: fecha a porta e passa para a proxima
+            os.close(self.fd)
+            raise OSError(str(e))
 
     def escrever(self, b):
         if self.s:
@@ -139,7 +143,41 @@ def portas():
         except ImportError:
             raise ValueError("no Windows, instale o pyserial: py -m pip install pyserial")
         return [p.device for p in list_ports.comports() if p.vid == 0x303A]
-    return glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/ttyACM*")
+    if sys.platform == "darwin":
+        return portas_mac()
+    achadas = []
+    for porta in glob.glob("/dev/ttyACM*"):  # Linux: o fabricante esta em /sys
+        for nivel in ("device/../idVendor", "device/../../idVendor"):
+            try:
+                with open(os.path.join("/sys/class/tty", os.path.basename(porta), nivel)) as f:
+                    if f.read().strip().lower() == "303a":
+                        achadas.append(porta)
+                    break
+            except OSError:
+                continue
+    return achadas
+
+
+def portas_mac(texto=None):
+    """Portas seriais dos aparelhos USB do fabricante 303A (o GPS), lidas do ioreg.
+    Se o ioreg nao puder ser lido, volta a tentar todas as portas, como antes."""
+    import re
+    todas = glob.glob("/dev/cu.usbmodem*")
+    if texto is None:
+        try:
+            import subprocess
+            texto = subprocess.run(["/usr/sbin/ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"],
+                                   capture_output=True, text=True, timeout=10).stdout
+        except Exception:
+            return todas
+        if not texto.strip():
+            return todas
+    achadas = []
+    # cada aparelho comeca numa linha "+-o nome <class IOUSBHostDevice"; o que vem depois, ate o proximo, e dele
+    for bloco in re.split(r"(?m)^.*\+-o .*<class IOUSBHostDevice.*$", texto)[1:]:
+        if re.search(r'"idVendor" = 12346\b', bloco):  # 0x303A
+            achadas += re.findall(r'"IOCalloutDevice" = "([^"]+)"', bloco)
+    return [p for p in achadas if p.startswith("/dev/cu.")]
 
 
 def enviar_cabo():
