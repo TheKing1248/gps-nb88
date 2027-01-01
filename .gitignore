@@ -1,0 +1,14 @@
+backup/
+tools/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+*.jpg
+*.bin
+REQUISITOS.md
+PulseView-corrigido.app/
+.DS_Store
+keys/
+*.pem
+updates wifi/
