@@ -257,7 +257,7 @@ static esp_err_t receber(httpd_req_t *r) {
     }
     if (esp_ota_end(h)) return falha(r, "Arquivo corrompido ou sem a assinatura certa");
     if (esp_ota_set_boot_partition(p)) return falha(r, "Nao consegui ativar a nova versao");
-    httpd_resp_sendstr(r, "Arquivo conferido (SHA-256 e assinatura) e gravado. O GPS vai reiniciar. Quando a tela do GPS voltar, APERTE UMA TECLA para confirmar.");
+    httpd_resp_sendstr(r, "Arquivo conferido (SHA-256 e assinatura) e gravado. O GPS vai reiniciar. Quando a tela do GPS voltar, aperte a tecla OK para confirmar.");
     progresso = 100;
     return ESP_OK;
 }

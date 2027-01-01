@@ -35,7 +35,7 @@
 #include "esp_partition.h"
 #include "esp_image_format.h"
 
-#define VERSAO "5.24"
+#define VERSAO "5.26"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -428,6 +428,11 @@ static void brilho_mudar(int novo) {
 
 // Devolve um aperto novo (filtrado). Atalhos: liga/desliga por 2 s desliga
 // (antes de aprendida, qualquer tecla por 4 s); ESQUERDA + DIREITA por 3 s = modo de gravacao.
+// uma tecla aprendida que nao seja o botao de ligar: prova de que o teclado esta sendo lido direito
+static int tecla_conhecida(int m) {
+    for (int i = 0; i < LIGA; i++) if (mapa[i] && !(mapa[i] & 0x1000) && m == mapa[i]) return 1; // 0x1000: GPIO 0, fora da matriz
+    return 0;
+}
 static int ler_tecla_crua(void);
 static int apagada; // tela apagada por tempo
 static const int TEMPOS[] = {0, 1, 2, 5, 10, 30}; // minutos; 0 = nunca
@@ -464,7 +469,7 @@ static int ler_tecla(void) {
         desligar();
     }
     int m = ler_tecla_crua();
-    if (m && !confirmada) { confirmada = 1; esp_ota_mark_app_valid_cancel_rollback(); }
+    if (tecla_conhecida(m) && !confirmada) { confirmada = 1; esp_ota_mark_app_valid_cancel_rollback(); }
     // tela apagada por tempo sem tecla; a primeira tecla so acende
     int64_t agora = esp_timer_get_time(); int aperta = teclas() != 0;
     if (!ultima_tecla || aperta) ultima_tecla = agora;
@@ -2859,12 +2864,74 @@ static void grupo_extras(void) {
         if (r == 0) tela_luz(); else if (r == 1) tela_calendario(); else if (r == 2) tela_sol_lua(); else cobrinha();
     }
 }
+static int numero_versao(const char *v) {
+    int a = 0, b = 0, c = 0;
+    sscanf(v, "%d.%d.%d", &a, &b, &c);
+    return a * 1000000 + b * 1000 + c;
+}
+// Para onde da para voltar: a outra copia, se for mais antiga que esta, ler os dados gravados hoje (5.24 em
+// diante) e nao for das versoes de teclado mudo; senao, a copia de fabrica. NULL se nao ha para onde ir.
+static const esp_partition_t *versao_para_voltar(char *nome, size_t max) {
+    const esp_partition_t *atual = esp_ota_get_running_partition(), *outra = esp_ota_get_next_update_partition(NULL);
+    const esp_partition_t *fab = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    esp_app_desc_t d;
+    if (outra && outra != atual && !esp_ota_get_partition_description(outra, &d)) {
+        int n = numero_versao(d.version);
+        if (n >= numero_versao("5.24") && n < numero_versao(VERSAO)) { snprintf(nome, max, "%.15s", d.version); return outra; }
+    }
+    if (fab && fab != atual && !esp_ota_get_partition_description(fab, &d)) { snprintf(nome, max, "%.15s", d.version); return fab; }
+    return NULL;
+}
+// Ligar e continuar segurando o botao por 15 s volta para a versao anterior. Usa so o botao de ligar,
+// para funcionar mesmo que o resto do teclado nao responda.
+static void voltar_versao_pelo_botao(void) {
+    if (esp_reset_reason() != ESP_RST_POWERON) return;
+    int64_t t0 = esp_timer_get_time(); int antes = -1, avisou = 0;
+    linha_txt(150, BRANCO, "LIGANDO..."); // a abertura so vem depois de soltar o botao
+    while (teclas() & (1 << 13)) {
+        int seg = (int)((esp_timer_get_time() - t0) / 1000000);
+        if (seg >= 5) {
+            if (!avisou) {
+                char nome[16] = "";
+                avisou = 1;
+                ret(0, 0, 240, 320, PRETO);
+                linha_txt(40, AMARELO, "VOLTAR DE VERSÃO");
+                if (!versao_para_voltar(nome, sizeof nome)) {
+                    linha_txt(110, BRANCO, "NÃO HÁ OUTRA");
+                    linha_txt(134, BRANCO, "VERSÃO GUARDADA");
+                    linha_txt(200, BRANCO, "SOLTE O BOTÃO");
+                    while (teclas() & (1 << 13)) vTaskDelay(20);
+                    break;
+                }
+                linha_txt(80, VERDE, "PARA A %s", nome);
+                linha_txt(120, BRANCO, "CONTINUE SEGURANDO");
+                linha_txt(144, BRANCO, "O BOTÃO DE LIGAR");
+                linha_txt(190, BRANCO, "SOLTE PARA");
+                linha_txt(214, BRANCO, "CANCELAR");
+            }
+            if (seg != antes && seg < 15) { antes = seg; linha_txt(260, VERDE, "FALTAM %d S", 15 - seg); }
+            if (seg >= 15) {
+                char nome[16];
+                const esp_partition_t *alvo = versao_para_voltar(nome, sizeof nome);
+                int ok = alvo && !esp_ota_set_boot_partition(alvo); // confere a assinatura da copia
+                linha_txt(260, ok ? VERDE : VERMELHO, ok ? "VOLTANDO..." : "NÃO DEU PARA VOLTAR");
+                while (teclas() & (1 << 13)) vTaskDelay(20);
+                if (ok) esp_restart();
+                vTaskDelay(2000);
+                break;
+            }
+        }
+        vTaskDelay(50);
+    }
+    ret(0, 0, 240, 320, PRETO);
+}
 void app_main(void) {
     expansor_init(); // primeiro: segura a energia
     // ligou do zero com o cabo presente e sem o botao apertado: so mostrar a carga
     int so_cabo = esp_reset_reason() == ESP_RST_POWERON && !(teclas() & (1 << 13)) && cabo();
     if (so_cabo) { p1 &= ~0x10; aw_w(0x03, p1); }
     tela_init();
+    if (!so_cabo) voltar_versao_pelo_botao();
     adc_oneshot_unit_init_cfg_t u = {.unit_id = ADC_UNIT_1};
     adc_oneshot_chan_cfg_t cc = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
     ESP_ERROR_CHECK(adc_oneshot_new_unit(&u, &adc));
@@ -2896,13 +2963,30 @@ void app_main(void) {
     if (!esp_ota_get_state_partition(esp_ota_get_running_partition(), &estado) && estado == ESP_OTA_IMG_PENDING_VERIFY) {
         ret(0, 0, 240, 320, PRETO);
         linha_txt(60, VERDE, "ATUALIZADO: %s", VERSAO);
-        linha_txt(130, AMARELO, "APERTE UMA TECLA");
-        linha_txt(150, AMARELO, "PARA CONFIRMAR");
-        linha_txt(220, BRANCO, "SEM ISSO, AO LIGAR");
-        linha_txt(240, BRANCO, "VOLTA A ANTERIOR.");
-        while (!ler_tecla()) {
-            if (!teclas()) vTaskDelay(20);
-            else { esp_ota_mark_app_valid_cancel_rollback(); while (teclas()) vTaskDelay(20); break; } // tecla com a tela apagada
+        linha_txt(120, AMARELO, "APERTE A TECLA OK");
+        linha_txt(144, AMARELO, "PARA CONFIRMAR");
+        linha_txt(200, BRANCO, "SEM ISSO, O GPS");
+        linha_txt(224, BRANCO, "VOLTA SOZINHO PARA");
+        linha_txt(248, BRANCO, "A VERSÃO ANTERIOR");
+        // So vale uma tecla do teclado, solta e apertada de novo: o botao de ligar nao serve. Se o teclado
+        // da versao nova nao funcionar, em 90 s a versao anterior volta sem ninguem precisar apertar nada.
+        int64_t t0 = esp_timer_get_time(); int falta_antes = -1, solto = 0;
+        for (;;) {
+            int m = teclas() & ~(1 << 13);
+            if (!m) solto = 1;
+            else if (solto && tecla_conhecida(m)) {
+                vTaskDelay(40);
+                if ((teclas() & ~(1 << 13)) == m) { esp_ota_mark_app_valid_cancel_rollback(); while (teclas() & ~(1 << 13)) vTaskDelay(20); break; }
+            }
+            int falta = 90 - (int)((esp_timer_get_time() - t0) / 1000000);
+            if (falta <= 0) {
+                linha_txt(286, VERMELHO, "VOLTANDO...");
+                vTaskDelay(1500);
+                esp_ota_mark_app_invalid_rollback_and_reboot(); // so retorna se nao houver para onde voltar
+                break;
+            }
+            if (falta != falta_antes) { falta_antes = falta; linha_txt(286, BRANCO, "FALTAM %d S", falta); }
+            vTaskDelay(20);
         }
         ret(0, 0, 240, 320, PRETO);
     }
