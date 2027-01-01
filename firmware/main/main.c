@@ -34,7 +34,7 @@
 #include "dados.h"
 #include "esp_partition.h"
 
-#define VERSAO "5.18"
+#define VERSAO "5.19"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -514,14 +514,43 @@ static int p0_ler(void) { // portas P0 do expansor; 0 se a leitura falhar
 }
 static int cabo(void) { return (p0_ler() & 0x80) != 0; }
 static int carregando(void) { return (p0_ler() & 0xC0) == 0x80; }
-static int bateria_pct(void) {
+static int pct_da_tensao(int v) {
     static const int mv[] = {3300, 3600, 3700, 3750, 3800, 3900, 4000, 4150};
     static const int pc[] = {0, 8, 18, 30, 45, 65, 80, 100};
-    int v = bateria_volts();
     if (v <= mv[0]) return 0;
     for (int i = 1; i < 8; i++)
         if (v < mv[i]) return pc[i - 1] + (v - mv[i - 1]) * (pc[i] - pc[i - 1]) / (mv[i] - mv[i - 1]);
     return 100;
+}
+static void ajuste_salvar(const char *nome, int v);
+// Com o carregador a tensao sobe na hora, sem a carga ter mudado. O aparelho aprende de quanto e esse
+// salto (na hora em que o cabo entra) e desconta enquanto carrega; o numero mostrado anda devagar.
+static int bat_delta = 150; // mV a descontar enquanto carrega
+static int bateria_pct(void) {
+    static int mostrado = -1, tinha_cabo = -1, v_sem;
+    static int64_t passo, lido;
+    int64_t agora = esp_timer_get_time();
+    if (mostrado >= 0 && agora - lido < 900000) return mostrado; // no maximo uma leitura por segundo
+    lido = agora;
+    int v = bateria_volts(), p0 = p0_ler(), tem_cabo = (p0 & 0x80) != 0, carga = (p0 & 0xC0) == 0x80;
+    if (tinha_cabo == 0 && tem_cabo && carga && v_sem > 3000) { // o cabo acabou de entrar: mede o salto
+        int salto = v - v_sem;
+        if (salto >= 30 && salto <= 500) {
+            int novo = (bat_delta * 3 + salto) / 4;
+            if (abs(novo - bat_delta) >= 10) ajuste_salvar("batdelta", novo);
+            bat_delta = novo;
+        }
+    }
+    if (!tem_cabo) v_sem = v;
+    tinha_cabo = tem_cabo;
+    int alvo = tem_cabo && !carga ? 100 : pct_da_tensao(carga ? v - bat_delta : v); // cabo sem carregar = cheia
+    if (mostrado < 0) { mostrado = alvo; passo = agora; return mostrado; }
+    if (agora - passo >= (carga ? 20000000 : 10000000)) { // 1% de cada vez
+        passo = agora;
+        if (alvo > mostrado) mostrado++;
+        else if (alvo < mostrado && !carga) mostrado--; // carregando, o numero nao desce
+    }
+    return mostrado;
 }
 static int e(int m, int tecla) { return m && m == mapa[tecla]; }
 // ---- visual: faixa de cima, cabecalho das telas e itens de menu
@@ -1031,6 +1060,7 @@ static void pontos_abrir(void) {
     if (!nvs_get_i32(h, "tema", &aj) && aj >= 0 && aj <= 1) tema = aj;
     if (!nvs_get_i32(h, "cor", &aj) && aj >= 0 && aj <= 3) destaque = aj;
     if (!nvs_get_i32(h, "batfator", &aj) && aj >= 1200 && aj <= 3000) bat_fator = aj;
+    if (!nvs_get_i32(h, "batdelta", &aj) && aj >= 30 && aj <= 500) bat_delta = aj;
     if (!nvs_get_i32(h, "termica", &aj) && aj >= 0 && aj <= 5) termica = aj;
     if (!nvs_get_i32(h, "lcdoff", &aj) && aj >= 0 && aj <= 1) lcd_modo = aj;
     if (!nvs_get_i32(h, "apaga", &aj) && aj >= 0 && aj <= 5) apaga = aj;
@@ -1505,6 +1535,35 @@ static void tela_atualizar(void) {
     }
     atualiza_parar();
 }
+// procura do LED branco: liga um pino livre de cada vez, em alto e depois em baixo
+static void tela_pinos(void) {
+    static const int pino[] = {38, 10, 1, 7, 39, 40, 41, 42, 45, 47, 48};
+    const int n = sizeof pino / sizeof *pino;
+    int i = 0, estado = 0; // 0 solto, 1 alto, 2 baixo
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        barra();
+        cabecalho("ACHAR O LED");
+        linha_txt(70, BRANCO, "TESTE %d DE %d", i + 1, n);
+        linha_txt(100, VERDE, "PINO %d", pino[i]);
+        linha_txt(130, estado ? AMARELO : BRANCO, estado == 1 ? "LIGADO EM ALTO" : estado == 2 ? "LIGADO EM BAIXO" : "SOLTO");
+        linha_txt(180, BRANCO, "SE O LED BRANCO");
+        linha_txt(200, BRANCO, "ACENDER, ANOTE O");
+        linha_txt(220, BRANCO, "PINO E O ESTADO");
+        linha_txt(256, BRANCO, "OK: ALTO/BAIXO");
+        linha_txt(276, BRANCO, "DIREITA: PRÓXIMO");
+        linha_txt(296, BRANCO, "VOLTAR: SAIR");
+        int m;
+        { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
+        if (m == mapa[OK]) estado = (estado + 1) % 3;
+        else if (e(m, DIR)) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); i = (i + 1) % n; estado = 0; }
+        else if (e(m, ESQ)) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); i = (i + n - 1) % n; estado = 0; }
+        if (e(m, VOLTAR)) estado = 0;
+        if (estado) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_level(pino[i], estado == 1); gpio_set_direction(pino[i], GPIO_MODE_OUTPUT); }
+        else { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); }
+        if (e(m, VOLTAR)) return;
+    }
+}
 static void tela_luz(void) {
     static const int niveis[] = {10, 30, 60, 100};
     int ligado = 0, nivel = 0;
@@ -1514,13 +1573,15 @@ static void tela_luz(void) {
         cabecalho("LANTERNA");
         linha_txt(100, ligado ? VERDE : BRANCO, ligado ? "LIGADA" : "DESLIGADA");
         linha_txt(130, BRANCO, "FORÇA %d%%", niveis[nivel]);
-        linha_txt(200, VERMELHO, "NÃO OLHE DE PERTO");
+        linha_txt(170, VERMELHO, "NÃO OLHE DE PERTO");
+        linha_txt(224, BRANCO, "DIREITA: ACHAR LED");
         linha_txt(248, BRANCO, "OK: LIGA/DESLIGA");
         linha_txt(272, BRANCO, "CIMA/BAIXO: FORÇA");
         linha_txt(296, BRANCO, "VOLTAR: SAIR");
         int m;
         { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
         if (e(m, VOLTAR)) { led46(0); return; }
+        if (e(m, DIR)) { led46(0); ligado = 0; tela_pinos(); ret(0, 0, 240, 320, PRETO); continue; }
         if (m == mapa[OK]) ligado = !ligado;
         if (m == mapa[CIMA] && nivel < 3) nivel++;
         if (m == mapa[BAIXO] && nivel > 0) nivel--;
@@ -1945,8 +2006,8 @@ static void diag_sistema(void) {
     if (!nvs_get_stats(NULL, &n)) anexa(diag, sizeof diag, "memoria_de_dados: usadas=%u livres=%u total=%u\r\n",
           (unsigned)n.used_entries, (unsigned)n.free_entries, (unsigned)n.total_entries);
     anexa(diag, sizeof diag, "dados: pontos=%d/%d areas=%d/%d area_propria=%s\r\n", pontos.n, MAXP, areas.n, MAXA, part_dados ? "sim" : "NAO");
-    anexa(diag, sizeof diag, "bateria: %dmV %d%% fator=%d cabo=%d carregando=%d\r\n",
-          bateria_volts(), bateria_pct(), bat_fator, cabo(), carregando());
+    anexa(diag, sizeof diag, "bateria: %dmV %d%% fator=%d cabo=%d carregando=%d salto_do_carregador=%dmV\r\n",
+          bateria_volts(), bateria_pct(), bat_fator, cabo(), carregando(), bat_delta);
     anexa(diag, sizeof diag, "temperatura: agora=%d maxima=%d\r\n", temperatura(), temp_max);
     gps_t g = gps_ler();
     anexa(diag, sizeof diag, "precisao: hdop=%.1f fix=%d rumo=%.0f vel=%.1fm/s rumo_valido=%d\r\n", g.hdop, g.fix, g.rumo, g.vel, rumo_vale(g));
