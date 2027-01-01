@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# a versao gravada no firmware e a mesma da tela (usada para comparar com a do GitHub)
+file(STRINGS "main/main.c" _v REGEX "^#define VERSAO \"")
+string(REGEX REPLACE ".*\"(.*)\".*" "\\1" PROJECT_VER "${_v}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/main/main.c")
+project(nb88)
