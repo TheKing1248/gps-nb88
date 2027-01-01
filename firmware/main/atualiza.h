@@ -8,6 +8,7 @@ const char *atualiza_erro(void);             // ultimo erro de envio, ou NULL
 // entra na rede cadastrada e instala a versao do GitHub, se for mais nova; NULL = instalada (reiniciar)
 const char *internet_atualizar(const char *versao, int (*passo)(const char *fase, int pct)); // passo devolve 1 para cancelar
 int cabo_tratar(void); // atualizacao pela porta serial USB; 1 = gravou, reiniciar
+void cabo_cancelar(void); // ao sair do modo USB: larga um envio pela metade
 // o que a tela mostra durante a atualizacao pela internet
 typedef struct { char rede[33], ip[16], nova[32]; int sinal, lido_kb, total_kb, motivo, quedas; } internet_t;
 const internet_t *internet_info(void);

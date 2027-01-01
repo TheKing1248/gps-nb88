@@ -427,6 +427,7 @@ static void responder(const char *s) { tud_cdc_write_str(s); tud_cdc_write_flush
 
 void atualiza_parar(void) {
     if (servidor) { httpd_stop(servidor); servidor = NULL; }
+    if (progresso == 100) esp_restart(); // um envio terminou enquanto o servidor parava: a versao nova ja esta ativa
     // sair dos eventos antes de parar, para nao tentar reconectar
     esp_event_handler_unregister(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, na_rede);
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, na_rede);
@@ -438,6 +439,8 @@ void atualiza_parar(void) {
     memset(&info, 0, sizeof info);
 }
 
+static int cabo_zera; // quem sai do modo USB pede para largar o envio pela metade
+void cabo_cancelar(void) { cabo_zera = 1; cabo_tratar(); }
 int cabo_tratar(void) {
     static char linha[32]; static int nl;
     static uint8_t bloco[4096]; static size_t nb, total, lido;
@@ -446,6 +449,10 @@ int cabo_tratar(void) {
     const size_t cab = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
     const char *motivo = NULL;
     if (recebendo && esp_timer_get_time() - ultimo > 10000000) motivo = "ERRO envio interrompido\n";
+    if (cabo_zera) { // sem isto o progresso ficava preso e travava a tela do Wi-Fi e a protecao de temperatura
+        cabo_zera = 0; nl = 0;
+        if (recebendo) motivo = "ERRO cancelado\n";
+    }
     while (!motivo && tud_cdc_available()) {
         ultimo = esp_timer_get_time();
         if (!recebendo) {

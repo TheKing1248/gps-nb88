@@ -26,12 +26,14 @@ void forma_tirar(int i) {
     formas.nv[areas.n - 1] = 0;
     formas.n -= q;
 }
-void forma_canto_mudar(int k, pos_t p) { formas.v[k] = vert_de(p); }
+void forma_canto_mudar(int k, pos_t p) { if (k >= 0 && k < formas.n) formas.v[k] = vert_de(p); }
 void forma_canto_tirar(int i, int k) {
+    if (i < 0 || i >= MAXA || k < 0 || k >= formas.n || !formas.nv[i]) return;
     memmove(&formas.v[k], &formas.v[k + 1], (formas.n - k - 1) * sizeof(vert_t));
     formas.n--; formas.nv[i]--;
 }
 void forma_canto_repor(int i, int k, vert_t v) {
+    if (i < 0 || i >= MAXA || k < 0 || k > formas.n || formas.n >= MAXV || formas.nv[i] >= MAXVA) return;
     memmove(&formas.v[k + 1], &formas.v[k], (formas.n - k) * sizeof(vert_t));
     formas.v[k] = v; formas.n++; formas.nv[i]++;
 }

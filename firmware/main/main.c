@@ -35,7 +35,7 @@
 #include "esp_partition.h"
 #include "esp_image_format.h"
 
-#define VERSAO "5.22"
+#define VERSAO "5.23"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -219,9 +219,13 @@ static void som_ok(void) { static const int n[] = {1047, 1319, 1568}; if (som) b
 static int medicao_guardar(void);
 static void led46(int pct);
 static void led45(int pct);
+static int apagada;
+static void brilho_aplicar(void);
+static void linha_txt(int y, uint16_t cor, const char *fmt, ...);
 static void tela_carga(void);
 static void tela_despedida(void);
 static void desligar(void) {
+    if (apagada) { apagada = 0; brilho_aplicar(); } // para a despedida aparecer
     medicao_guardar();
     led46(0); led45(0);
     esp_wifi_stop(); // sem efeito se o Wi-Fi nao estiver ligado
@@ -239,7 +243,11 @@ static void desligar(void) {
 static void modo_gravacao(void) {
     medicao_guardar();
     ret(0, 0, 240, 320, PRETO);
-    texto(3, 150, "MODO GRAVAÇÃO", 3, AMARELO, PRETO);
+    texto(3, 90, "MODO GRAVAÇÃO", 3, AMARELO, PRETO);
+    linha_txt(150, BRANCO, "A TELA VAI APAGAR.");
+    linha_txt(180, BRANCO, "PARA SAIR, APERTE");
+    linha_txt(204, BRANCO, "O BOTÃO DE RESET.");
+    vTaskDelay(4000);
     REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
 }
@@ -313,6 +321,8 @@ static void nmea(char *l, gps_t *g) {
         }
         if (atoi(f[2]) == atoi(f[1])) {
             g->f[k] = forte[k];
+            g->vistos = 0; g->sinal = 0;
+            for (int q = 0; q < 5; q++) { g->vistos += g->v[q]; if (g->f[q] > g->sinal) g->sinal = g->f[q]; }
             portENTER_CRITICAL(&trava); ceu = w; portEXIT_CRITICAL(&trava);
         }
     } else if (!strcmp(f[0] + 3, "GSA") && n > 17) { // satelites usados na posicao: campos 3 a 14
@@ -348,8 +358,8 @@ static void nmea(char *l, gps_t *g) {
             if (g->vel >= 0.5 && rumo >= 0 && rumo < 360) { g->rumo = rumo; g->rumo_em = esp_timer_get_time(); }
         }
         int t = atoi(f[1]), d = atoi(f[9]);
-        g->h = t / 10000; g->min = t / 100 % 100;
         if (d / 10000 < 1 || d / 10000 > 31 || d / 100 % 100 < 1 || d / 100 % 100 > 12) return;
+        g->h = t / 10000; g->min = t / 100 % 100;
         g->d = d / 10000; g->mes = d / 100 % 100; g->ano = d % 100;
         g->h += fuso; // Tocantins: -3
         if (g->h < 0) {
@@ -480,8 +490,6 @@ static int ler_tecla_crua(void) {
         return m;
     }
     int dur = (agora - desde) / 1000;
-    int par = mapa[ESQ] && mapa[DIR] ? m == (mapa[ESQ] | mapa[DIR]) : (m & (m - 1)) != 0;
-    if (m && par && dur > 3000) modo_gravacao();
     if (m && !(m & (m - 1)) && (mapa[LIGA] ? m == mapa[LIGA] && dur > 2000 : dur > 4000)) desligar();
     return 0;
 }
@@ -497,7 +505,7 @@ static void aprender(void) {
         while (teclas()) vTaskDelay(20);
         int m = 0;
         while (!m) {
-            vTaskDelay(15); m = ler_tecla();
+            vTaskDelay(15); m = ler_tecla() & ~0x2000; // o botao de ligar nao serve
             if (m & (m - 1)) m = 0;
             for (int j = 0; j < i; j++) if (m == mapa[j]) m = 0;
         }
@@ -1376,7 +1384,7 @@ static void ver_areas(int modo) {
                 }
                 linha_txt(227, BRANCO, "PONTOS %d", a.n);
                 ret(0, 272, 240, 48, PRETO);
-                texto(6, 274, formas.nv[i] ? "OK: VER O DESENHO" : "MEDIDA ANTIGA: SEM DESENHO", 1, formas.nv[i] ? VERDE : BRANCO, PRETO);
+                texto(6, 274, formas.nv[i] ? "OK: VER O DESENHO" : "SEM DESENHO GUARDADO", 1, formas.nv[i] ? VERDE : BRANCO, PRETO);
                 texto(6, 286, confirma ? "DIREITA DE NOVO: APAGA A MEDIDA!" : "DIREITA 2 VEZES: APAGAR", 1, confirma ? VERMELHO : BRANCO, PRETO);
             }
             texto(6, 298, "CIMA/BAIXO: OUTRA     VOLTAR: SAIR", 1, BRANCO, PRETO);
@@ -1402,8 +1410,8 @@ static void ver_areas(int modo) {
 static void tela_memoria(void) {
     ret(0, 0, 240, 320, PRETO); barra();
     cabecalho("USO DE MEMÓRIA");
-    linha_txt(56, BRANCO, "PONTOS %d DE %d", pontos.n, MAXP);
-    linha_txt(78, BRANCO, "MEDIDAS %d DE %d", areas.n, MAXA);
+    linha_txt(56, BRANCO, "PONTOS %d/%d", pontos.n, MAXP);
+    linha_txt(78, BRANCO, "MEDIDAS %d/%d", areas.n, MAXA);
     linha_txt(100, BRANCO, "DESENHOS: %d%%", formas.n * 100 / MAXV);
     linha_txt(122, VERDE, "DADOS USADOS: %d%%", uso_dados());
     // a flash de 16 MB: o que o sistema reserva (3 copias do programa, ajustes e dados) e o que sobra
@@ -1427,9 +1435,9 @@ static void tela_salvos(void) {
         cabecalho("MEUS DADOS");
         for (;;) {
             char l[5][24];
-            snprintf(l[0], 24, "PONTOS %d", pontos.n);
+            snprintf(l[0], 24, "PONTOS %d", pontos.n); // os tres seguintes sao medidas
             snprintf(l[1], 24, "ÁREAS ANDANDO %d", contar_areas(0));
-            snprintf(l[2], 21, "ÁREAS POR CANTOS %d", contar_areas(1)); // 19 letras na tela
+            snprintf(l[2], 24, "ÁREAS P/ CANTOS %d", contar_areas(1)); // cabe ate 4 algarismos
             snprintf(l[3], 24, "DISTÂNCIAS %d", contar_areas(2));
             snprintf(l[4], 24, "USO DE MEMÓRIA");
             for (int i = 0; i < 5; i++)
@@ -2113,7 +2121,7 @@ static void modo_pendrive(void) {
     if (!disco_montar(arq, 6)) { aviso("SEM MEMÓRIA", VERMELHO); return; }
     ret(0, 0, 240, 320, PRETO); barra();
     cabecalho("MODO USB");
-    linha_txt(240, BRANCO, "ATUALIZAR: USE O APP");
+    linha_txt(240, BRANCO, "ATUALIZAR PELO APP");
     linha_txt(296, BRANCO, "VOLTAR: SAIR");
     usb_antes = -1; usb_pct = -1;
     if (!pendrive(usb_sair)) { disco_soltar(); aviso("ERRO NO USB", VERMELHO); return; }
@@ -2578,7 +2586,7 @@ static int apagar_gravados(int tudo) {
         "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", "passo", "preco", "luznivel", "luzqual", // ajustes
         "pontos", "nomes", "figuras", "areas", "lista", "nlista", "senhatxt", "redessid", "redesenha", "registros",
         "partidas", "falhas", "ultfalha", "senhawifi", "ultnet"};
-    int n = tudo ? sizeof chaves / sizeof *chaves : 13;
+    int n = tudo ? sizeof chaves / sizeof *chaves : 15; // os 15 primeiros sao os ajustes
     nvs_handle_t h;
     if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;
     int ok = !tudo || dados_zerar();
@@ -2591,11 +2599,12 @@ static int apagar_gravados(int tudo) {
     return ok;
 }
 static void modo_restauracao(void) {
-    static const char *nome[] = {"REINICIAR", "AJUSTES DE FÁBRICA", "APAGAR TUDO", "VERSÃO DE FÁBRICA"};
+    static const char *nome[] = {"REINICIAR", "AJUSTES DE FÁBRICA", "APAGAR TUDO", "VERSÃO DE FÁBRICA", "GRAVAR PELO FIO"};
     int sel = 0;
     for (;;) {
-        int r = menu_escolher("RESTAURAR", nome, 4, &sel);
+        int r = menu_escolher("RESTAURAR", nome, 5, &sel);
         if (r < 0) return;
+        if (r == 4 && confirmar("GRAVAR PELO FIO?", "SÓ PARA QUEM VAI", "USAR O COMPUTADOR")) modo_gravacao();
         if (r == 0 && confirmar("REINICIAR?", "NADA É APAGADO", "")) esp_restart();
         if (r == 1 && confirmar("AJUSTES DE FÁBRICA?", "PONTOS E ÁREAS", "CONTINUAM SALVOS")) {
             if (apagar_gravados(0)) esp_restart();

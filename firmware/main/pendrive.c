@@ -94,6 +94,7 @@ int pendrive(int (*sair)(int)) {
             ult = xTaskGetTickCount();
             if (sair(tud_mounted()) || (ejetado && atualiza_progresso() < 0)) {
                 // sai do barramento sem reiniciar o aparelho e esquece a conexao
+                cabo_cancelar();
                 tud_disconnect();
                 dcd_event_bus_signal(0, DCD_EVENT_UNPLUGGED, false);
                 for (int i = 0; i < 20; i++) { tud_task_ext(5, false); vTaskDelay(1); }
