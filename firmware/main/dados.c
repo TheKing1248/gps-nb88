@@ -67,7 +67,8 @@ void ponto_tirar(int i) {
 /* ---------- gravacao ---------- */
 #define COPIA (DADOS_AREA / 2)
 #define MARCA1 0x3144424Eu // "NBD1": ate a 5.21, sem o desenho das medidas
-#define MARCA 0x3244424Eu  // "NBD2"
+#define MARCA2 0x3244424Eu // "NBD2": 5.22 e 5.23, com o desenho; a conferencia nao cobria o cabecalho
+#define MARCA 0x3344424Eu  // "NBD3": a conferencia cobre tambem o cabecalho
 typedef struct { uint32_t marca, vez, npontos, nareas, crc, ncantos; } cab_t; // no NBD1 o cabecalho acaba em crc
 #define CAB1 20
 
@@ -79,6 +80,12 @@ static uint32_t crc32(uint32_t c, const void *b, size_t n) {
         for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & -(c & 1));
     }
     return ~c;
+}
+// no NBD3 a conferencia comeca pelo proprio cabecalho (sem o campo crc)
+static uint32_t cab_crc(const cab_t *c) {
+    if (c->marca != MARCA) return 0;
+    uint32_t t[5] = {c->marca, c->vez, c->npontos, c->nareas, c->ncantos};
+    return crc32(0, t, sizeof t);
 }
 typedef struct { void *onde; size_t n; } parte_t;
 static int partes(parte_t p[7], const cab_t *c) {
@@ -96,14 +103,14 @@ static int partes(parte_t p[7], const cab_t *c) {
 static int cab_ler(int copia, cab_t *c) {
     if (flash_ler(copia * COPIA, c, sizeof *c)) return 0;
     if (c->marca == MARCA1) c->ncantos = 0;
-    else if (c->marca != MARCA) return 0;
+    else if (c->marca != MARCA && c->marca != MARCA2) return 0;
     return c->npontos <= MAXP && c->nareas <= MAXA && c->ncantos <= MAXV;
 }
 static void formas_zerar(void) { formas.n = 0; memset(formas.nv, 0, sizeof formas.nv); }
 static int carregar(int copia, const cab_t *c) {
     parte_t p[7]; int q = partes(p, c);
     size_t onde = copia * COPIA + (c->marca == MARCA1 ? CAB1 : sizeof *c);
-    uint32_t crc = 0;
+    uint32_t crc = cab_crc(c);
     for (int i = 0; i < q; i++) {
         if (p[i].n && flash_ler(onde, p[i].onde, p[i].n)) return 0;
         crc = crc32(crc, p[i].onde, p[i].n);
@@ -137,6 +144,7 @@ int dados_salvar(void) {
     int k = atual == 0; // grava na outra copia
     cab_t c = {MARCA, vez + 1, pontos.n, areas.n, 0, formas.n};
     parte_t p[7]; int q = partes(p, &c);
+    c.crc = cab_crc(&c);
     size_t total = sizeof c;
     for (int i = 0; i < q; i++) { total += p[i].n; c.crc = crc32(c.crc, p[i].onde, p[i].n); }
     if (total > COPIA || flash_apagar(k * COPIA, (total + 4095) & ~(size_t)4095)) return 0;
@@ -150,7 +158,7 @@ int dados_salvar(void) {
     return 1;
 }
 int dados_zerar(void) {
-    if (flash_apagar(0, 4096) || flash_apagar(COPIA, 4096)) return 0;
+    if (flash_apagar(0, DADOS_AREA)) return 0; // as duas copias inteiras: nenhuma coordenada fica para tras
     atual = -1; vez = 0; pontos.n = areas.n = 0;
     formas_zerar();
     return 1;

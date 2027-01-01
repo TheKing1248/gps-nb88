@@ -35,7 +35,7 @@
 #include "esp_partition.h"
 #include "esp_image_format.h"
 
-#define VERSAO "5.23"
+#define VERSAO "5.24"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -183,14 +183,13 @@ static int teclas(void) {
     int m = 0;
     if (gpio_get_level(0)) gpio0_ok = 1;
     else if (gpio0_ok) m = 1 << 12;
-    // Uma coluna de cada vez em nivel baixo; as outras duas ficam soltas (entrada), nunca em nivel alto:
-    // com duas teclas da mesma fileira apertadas, uma saida em alto e outra em baixo entravam em curto
-    // pelas teclas e derrubavam a linha que segura a energia.
+    // Uma coluna em baixo de cada vez e as outras em alto. (Na 5.22 e 5.23 as outras ficavam soltas e
+    // nenhuma tecla respondia no aparelho: esta leitura e a que funciona nesta placa.)
     for (int c = 0; c < 3; c++) {
-        aw_w(0x05, 0x68 | (7 & ~(1 << c)));
+        aw_w(0x03, p1 | (7 & ~(1 << c)));
         m |= (~aw_r(0x00) & 0x0F) << (c * 4);
     }
-    aw_w(0x05, 0x68); // em repouso, as tres colunas em baixo
+    aw_w(0x03, p1);
     uint8_t reg = 0, v;
     if (!i2c_master_write_read_device(I2C_NUM_0, 0x58, &reg, 1, &v, 1, 50) && (v & 0x20)) m |= 1 << 13;
     return m;
