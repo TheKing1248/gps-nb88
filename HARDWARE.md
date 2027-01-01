@@ -29,7 +29,7 @@ Sem Secure Boot e sem criptografia da flash.
 | Bateria (ADC1 canal 1) | GPIO 2 (fator de conversao ?) |
 | GPIO 0 (boot); nao e o botao de ligar | GPIO 0 |
 | Entradas sem funcao conhecida (?) | GPIO 11, 12, 16 |
-| Saidas sem funcao conhecida (?) | GPIO 10, 38; GPIO 46 = LED ultravioleta (PWM; "uvLed" no original, confirmado). LED branco: tem circuito proprio (2 transistores perto do cabo da NB-88_LED), pino ainda nao achado |
+| Saidas sem funcao conhecida (?) | GPIO 10, 38; GPIO 46 = LED ultravioleta (PWM; "uvLed" no original, confirmado). GPIO 45 = LED branco (achado pelo teste de pinos da 5.19) |
 
 ## AW9523B
 | Pino | Funcao |
