@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.21)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.22)
 
 ## Botões
 
@@ -33,7 +33,7 @@ Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e
 | Conexões | Wi-Fi pelo celular, Baixar da internet, Modo USB |
 | Ajustes | Tela, GPS e medidas, Som, Energia, Sistema |
 | Aparelho | Sobre o aparelho, Diagnóstico, Verificar memória, Restaurar, Enviar diagnóstico |
-| Extras | Lanterna (luz branca ou ultravioleta; Esquerda/Direita troca), Calendário, Sol e lua (nascer e pôr do sol, fase da lua), Cobrinha |
+| Extras | Lanterna (luz branca ou ultravioleta; Esquerda/Direita troca), Calendário (com as luas marcadas), Sol e lua, Cobrinha |
 | Desligar | |
 
 ## Ajustes
@@ -151,3 +151,21 @@ MENU > Conexões > Modo USB. Edite `LISTA.TXT` no computador (um nome por linha,
 ## Ainda não testado no aparelho
 
 A versão 5.17 foi compilada e revisada, mas não testada. O modo USB nunca foi testado no aparelho.
+
+## Desenho das medidas salvas (5.22)
+
+Em Meus dados, abra uma área ou distância e aperte **OK** para ver o desenho. Setas rolam, lupa dá zoom.
+Nas **áreas por cantos**, o alfinete passa de canto em canto e OK edita o canto marcado: trazer para a posição
+atual do GPS ou apagar (mínimo de 3 cantos). A área e o perímetro são refeitos e gravados.
+O desenho guarda até 40 pontos por medida: caminhadas longas aparecem resumidas e não podem ser editadas.
+Medidas feitas antes da 5.22 não têm desenho.
+
+## Calendário e Sol e lua (5.22)
+
+- **Calendário:** as luazinhas embaixo dos dias marcam lua nova (escura), quartos (metade) e cheia (clara).
+- **Sol e lua:** Esquerda/Direita muda o dia, Cima/Baixo pula uma semana, OK volta para hoje. Mostra o nascer e o
+  pôr do sol, a duração do dia, a fase da lua e as datas das próximas quatro mudanças de fase.
+
+## Duas teclas ao mesmo tempo
+
+Até a 5.21, apertar duas setas da mesma fileira ao mesmo tempo podia desligar o aparelho. Corrigido na 5.22.
