@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.17)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.18)
 
 ## Botões
 
@@ -17,8 +17,8 @@
 - **Marcar ponto:** escolha o nome e aperte OK. Volta à lista para o próximo. Direita começa uma figura nova. Voltar sai.
 - **Mapa dos pontos:** setas rolam, lupa dá zoom, alfinete vai ao próximo ponto, folhinha liga/desliga as linhas.
   OK edita o ponto do centro: trocar nome, trazer para onde você está ou apagar.
-- **Medir andando:** OK pausa e continua. Baixo zera. Voltar termina.
-- **Medir por cantos:** OK marca cada canto. Baixo zera. Voltar termina.
+- **Área andando:** OK pausa e continua. Baixo zera. Voltar termina.
+- **Área por cantos:** OK marca cada canto. Baixo zera. Voltar termina.
 - **Ir até um ponto** e **Minha posição**.
 
 Ao terminar uma medição: **OK salva**, **Direita apaga**, **Voltar continua medindo**.
@@ -30,9 +30,9 @@ Ao ligar e ao desligar aparece a tela de abertura, com bateria, pontos, áreas e
 | Grupo | O que tem |
 |---|---|
 | Meus dados | Pontos, áreas andando, áreas por cantos, memória |
-| Conexões | Wi-Fi (celular), Baixar da internet, Modo USB |
+| Conexões | Wi-Fi pelo celular, Baixar da internet, Modo USB |
 | Ajustes | Tela, GPS e medidas, Som, Energia, Sistema |
-| Aparelho | Sobre, Diagnóstico, Verificar memória, Restauração, Enviar diagnóstico |
+| Aparelho | Sobre o aparelho, Diagnóstico, Verificar memória, Restaurar, Enviar diagnóstico |
 | Extras | Lanterna, Cobrinha |
 | Desligar | |
 
@@ -48,12 +48,12 @@ No Wi-Fi e no Baixar da internet, **Voltar** volta ao menu sem reiniciar.
 
 ## Restauração
 
-MENU > Aparelho > Restauração, ou **ligar segurando Baixo**.
+MENU > Aparelho > Restaurar, ou **ligar segurando Baixo**.
 
 - **Reiniciar:** não apaga nada.
 - **Ajustes de fábrica:** mantém pontos e áreas.
 - **Apagar tudo:** pontos, áreas, ajustes, senha e rede. Pede duas confirmações.
-- **Firmware de fábrica:** volta à versão antiga gravada pelo fio.
+- **Versão de fábrica:** volta à versão antiga gravada pelo fio.
 
 Teclas e calibração da bateria nunca são apagadas.
 
@@ -65,7 +65,7 @@ Teclas e calibração da bateria nunca são apagadas.
 | Mapa dos pontos | Mostra os pontos e as figuras |
 | Área andando | Mede a área dando a volta no terreno |
 | Área por cantos | Mede a área marcando os cantos |
-| Distância | Mede só o comprimento andado; fica salvo em Meus dados > Distâncias |
+| Distância andando | Mede só o comprimento andado; fica salvo em Meus dados > Distâncias |
 | Altura e declive | Diferença de altura, inclinação (% e graus) e comprimento na rampa a partir de um ponto de partida |
 | Navegar | Ir até um ponto, Bússola, Minha posição e Satélites |
 
@@ -86,7 +86,7 @@ Até **2000 pontos** e **1000 áreas** (o que a memória do aparelho comporta). 
 **CHEIO! APAGUE ALGO**. Na primeira vez, a 5.14 copia os pontos e áreas que já existiam. Se voltar para
 uma versão antiga, ela mostra só o que havia antes da atualização.
 
-**Medir andando:** antes de começar, escolha de quantos em quantos metros gravar (1 a 200). A tela mostra quantos
+**Área andando:** antes de começar, escolha de quantos em quantos metros gravar (1 a 200). A tela mostra quantos
 quilômetros cabem. Se a memória da caminhada encher, o GPS salva a área sozinho, avisa e encerra a medição.
 Fica salvo o resultado (área e perímetro), não o desenho do trajeto.
 
