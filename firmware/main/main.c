@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.9 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.10 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.9"
+#define VERSAO "5.10"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -210,13 +210,13 @@ static void som_ok(void) { static const int n[] = {1047, 1319, 1568}; if (som) b
 static int medicao_guardar(void);
 static void led46(int pct);
 static void tela_carga(void);
+static void tela_despedida(void);
 static void desligar(void) {
     medicao_guardar();
     led46(0);
     esp_wifi_stop(); // sem efeito se o Wi-Fi nao estiver ligado
-    ret(0, 0, 240, 320, PRETO);
-    texto(30, 140, "DESLIGANDO", 3, BRANCO, PRETO);
-    vTaskDelay(800);
+    tela_despedida();
+    vTaskDelay(2500);
     while (teclas()) vTaskDelay(50);
     p1 = 0; aw_w(0x03, 0);
     vTaskDelay(1000);
@@ -1102,12 +1102,13 @@ static void gerar_arquivos(void);
 #define MARCA_MENU 0x4E420000u
 static RTC_NOINIT_ATTR uint32_t voltar_menu; // sobrevive ao reinicio
 static void reiniciar_no_menu(int item) { voltar_menu = MARCA_MENU | item; esp_restart(); }
+static int so_diagnostico; // a tela do Wi-Fi aberta so para entregar o diagnostico
 static void tela_atualizar(void) {
     char senha[20] = "";
     medicao_guardar(); // guarda medicao pendente e libera a memoria da caminhada para o Wi-Fi
     free(v); v = NULL; med_n = 0;
     ret(0, 0, 240, 320, PRETO);
-    linha_txt(30, AMARELO, "WI-FI");
+    linha_txt(30, AMARELO, so_diagnostico ? "DIAGNÓSTICO" : "WI-FI");
     linha_txt(150, BRANCO, "LIGANDO O WI-FI...");
     gerar_arquivos();
     const char *falhou = atualiza_iniciar(senha, VERSAO, pts, ars, kml, diag);
@@ -1121,7 +1122,9 @@ static void tela_atualizar(void) {
         linha_txt(140, VERDE, "%s", senha);
         linha_txt(164, BRANCO, "2. NO NAVEGADOR");
         linha_txt(184, VERDE, "192.168.4.1");
+        if (so_diagnostico) texto(6, 262, "TOQUE EM 'DIAGNÓSTICO' E ENVIE O ARQUIVO", 1, AMARELO, PRETO);
     }
+    int baixou = 0;
     linha_txt(296, BRANCO, "VOLTAR: MENU");
     int antes = -2, ligado = -1; const char *erro_antes = NULL;
     for (;;) {
@@ -1133,6 +1136,11 @@ static void tela_atualizar(void) {
             ret(0, 208, 240, 22, c ? VERDE : PRETO);
             if (c) texto(12, 209, "APARELHO CONECTADO", 2, PRETO, pintar(VERDE));
             else linha_txt(209, BRANCO, "AGUARDANDO...");
+        }
+        if (so_diagnostico && !baixou && atualiza_diag_baixado()) {
+            baixou = 1; som_ok();
+            ret(0, 208, 240, 22, VERDE);
+            texto(36, 209, "ARQUIVO BAIXADO", 2, PRETO, pintar(VERDE));
         }
         int p = atualiza_progresso(), m = ler_tecla();
         const char *erro = atualiza_erro();
@@ -1794,6 +1802,89 @@ static void carga_desenhar(int pct, int carga, int no_cabo, int com_numero) {
     ret(0, 250, 240, 20, PRETO);
     if (com_numero) linha_txt(250, BRANCO, "BATERIA %d%%", pct);
 }
+// ---- tela de abertura: globo, orbita com satelite, marcador e barra; uma tecla pula ----
+static void elipse(int cx, int cy, int a, int b, double giro, uint16_t cor) {
+    double c = cos(giro), s = sin(giro);
+    int xa = 0, ya = 0;
+    for (int i = 0; i <= 48; i++) {
+        double t = i * 6.283185307 / 48, x = a * cos(t), y = b * sin(t);
+        int px = cx + (int)lround(x * c - y * s), py = cy + (int)lround(x * s + y * c);
+        if (i) linha(xa, ya, px, py, cor);
+        xa = px; ya = py;
+    }
+}
+static void disco(int cx, int cy, int r, uint16_t cor) {
+    for (int y = -r; y <= r; y++) {
+        int x = (int)sqrt((double)(r * r - y * y));
+        ret(cx - x, cy + y, 2 * x + 1, 1, cor);
+    }
+}
+static void centrado(int y, const char *s, int esc, uint16_t cor) {
+    int letras = 0;
+    for (const char *c = s; *c; c++) letras += (*c & 0xC0) != 0x80;
+    texto(120 - letras * 3 * esc, y, s, esc, cor, PRETO);
+}
+static void abertura_desenhar(const char *titulo, char info[][40], int n) {
+    ret(0, 0, 240, 320, PRETO);
+    // estrelas
+    static const uint8_t ceu[][2] = {{18, 22}, {52, 48}, {203, 18}, {221, 70}, {30, 112}, {190, 158}, {14, 170}, {160, 34}, {94, 14}};
+    for (int i = 0; i < 9; i++) ret(ceu[i][0], ceu[i][1], 2, 2, BRANCO);
+    // globo com meridianos e paralelos
+    elipse(120, 96, 52, 52, 0, VERDE);
+    elipse(120, 96, 22, 52, 0, VERDE);
+    elipse(120, 96, 52, 18, 0, VERDE);
+    linha(68, 96, 172, 96, VERDE);
+    linha(120, 44, 120, 148, VERDE);
+    // orbita inclinada e satelite
+    elipse(120, 96, 88, 30, -0.42, AMARELO);
+    int sx = 200, sy = 60;
+    disco(sx, sy, 5, BRANCO);
+    ret(sx - 17, sy - 3, 10, 6, AZUL); ret(sx + 8, sy - 3, 10, 6, AZUL);
+    ret(sx - 7, sy, 15, 1, BRANCO);
+    // marcador de posicao
+    for (int i = 0; i < 20; i++) { int w = 13 - i * 13 / 20; ret(146 - w, 92 + i, 2 * w + 1, 1, VERMELHO); }
+    disco(146, 86, 14, VERMELHO);
+    disco(146, 86, 5, BRANCO);
+    centrado(160, "LANDMETER", 3, BRANCO);
+    centrado(194, titulo, 2, VERDE);
+    ret(30, 218, 180, 1, AMARELO);
+    for (int i = 0; i < n && i < 4; i++) centrado(224 + i * 13, info[i], 1, i ? BRANCO : AMARELO);
+    centrado(292, "EDITADO POR ATHOS BORGES", 1, BRANCO);
+    centrado(306, "VERSÃO " VERSAO, 1, BRANCO);
+}
+// o que mostrar na abertura e no desligamento
+static int resumo(char info[][40], int desligando) {
+    int n = 0;
+    double ha = 0;
+    for (int i = 0; i < areas.n; i++) ha += areas.a[i].m2 / 10000;
+    if (desligando) {
+        int min = (int)((esp_timer_get_time() - ligado_em) / 60000000);
+        snprintf(info[n++], 40, "LIGADO POR %dH %02dMIN", min / 60, min % 60);
+    }
+    snprintf(info[n++], 40, "BATERIA %d%%", bateria_pct());
+    snprintf(info[n++], 40, "%d PONTOS   %d ÁREAS", pontos.n, areas.n);
+    if (areas.n) snprintf(info[n++], 40, "TOTAL MEDIDO: %.2f HA", ha);
+    else if (!desligando) snprintf(info[n++], 40, "VÁ PARA UM LOCAL ABERTO");
+    return n;
+}
+static void tela_abertura(void) {
+    char info[4][40];
+    abertura_desenhar("ZL190 PLUS", info, resumo(info, 0));
+    ret(39, 278, 162, 10, BRANCO); ret(40, 279, 160, 8, PRETO);
+    while (teclas() & ~(1 << 13)) vTaskDelay(20);
+    for (int i = 1; i <= 40; i++) {
+        ret(42, 281, i * 156 / 40, 4, VERDE);
+        vTaskDelay(60);
+        if (teclas() & ~(1 << 13)) break; // qualquer tecla (menos a de ligar) pula
+    }
+    while (teclas()) vTaskDelay(20);
+    ret(0, 0, 240, 320, PRETO);
+}
+static void tela_despedida(void) {
+    char info[4][40];
+    abertura_desenhar("DESLIGANDO", info, resumo(info, 1));
+    centrado(278, "ATÉ LOGO!", 1, VERDE);
+}
 // no cabo e "desligado": um toque em LIGAR mostra a carga, segurar liga
 static void tela_carga(void) {
     int64_t acesa = esp_timer_get_time(), ult = 0, anima = 0, liga_desde = 0, ok_desde = 0; int apaga_luz = 0, numero = 0;
@@ -1833,10 +1924,7 @@ static void tela_carga(void) {
     }
     p1 |= 0x10; aw_w(0x03, p1); // agora segura a energia
     ligado_em = esp_timer_get_time();
-    ret(0, 0, 240, 320, PRETO);
-    linha_txt(150, VERDE, "LIGANDO...");
-    while (teclas()) vTaskDelay(20);
-    ret(0, 0, 240, 320, PRETO);
+    tela_abertura();
 }
 static int confirmar(const char *titulo, const char *l1, const char *l2) { // DIREITA = sim
     ret(0, 0, 240, 320, PRETO);
@@ -1904,12 +1992,13 @@ static void grupo_conexoes(int sel) {
     }
 }
 static void grupo_aparelho(void) {
-    static const char *nome[] = {"SOBRE", "DIAGNÓSTICO", "VERIFICAR MEMÓRIA", "RESTAURAÇÃO"};
+    static const char *nome[] = {"SOBRE", "DIAGNÓSTICO", "VERIFICAR MEMÓRIA", "RESTAURAÇÃO", "ENVIAR DIAGNÓSTICO"};
     int sel = 0;
     for (;;) {
-        int r = menu_escolher("APARELHO", nome, 4, &sel);
+        int r = menu_escolher("APARELHO", nome, 5, &sel);
         if (r < 0) return;
-        if (r == 0) tela_versao(); else if (r == 1) tela_teste(); else if (r == 2) verificar_memoria(); else modo_restauracao();
+        if (r == 0) tela_versao(); else if (r == 1) tela_teste(); else if (r == 2) verificar_memoria(); else if (r == 3) modo_restauracao();
+        else { so_diagnostico = 1; tela_atualizar(); so_diagnostico = 0; }
     }
 }
 static void grupo_extras(void) {
@@ -1941,6 +2030,7 @@ void app_main(void) {
     brilho_aplicar();
     teclas_iniciar();
     if (so_cabo) tela_carga();
+    else if (esp_reset_reason() == ESP_RST_POWERON) tela_abertura(); // so ao ligar, nao ao reiniciar
     // ligar segurando BAIXO abre a restauracao, antes de tudo o mais
     if (mapa[BAIXO] && (teclas() & ~(1 << 13)) == mapa[BAIXO]) {
         ret(0, 0, 240, 320, PRETO);

@@ -41,8 +41,8 @@ static int senha_ok(const char *s) {
 static const char PAGINA[] =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
     "<title>GPS LandMeter</title><body style='font-family:sans-serif;padding:16px'>"
-    "<h2>Baixar os dados</h2><p><a href=/pontos.csv>Pontos (planilha)</a><p><a href=/areas.csv>Áreas (planilha)</a>"
-    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><p><a href=/diagnostico.txt>Diagnóstico do aparelho</a> (para pedir melhorias)<hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
+    "<p style='font-size:20px'><a href=/diagnostico.txt>Diagnóstico</a> do aparelho (para pedir melhorias)</p><h2>Baixar os dados</h2><p><a href=/pontos.csv>Pontos (planilha)</a><p><a href=/areas.csv>Áreas (planilha)</a>"
+    "<p><a href=/pontos.kml>Pontos no mapa (Google Earth)</a><hr><h2>Atualizar o GPS</h2><p>Escolha o arquivo <b>nb88.bin</b>.</p>"
     "<input type=file id=a accept=.bin><p><button onclick=e() style='font-size:20px'>Enviar</button></p>"
     "<p id=s></p><hr><h2>Trocar a senha do Wi-Fi</h2><p>8 a 19 letras ou números.</p>"
     "<input id=n maxlength=19 autocapitalize=characters autocomplete=off> <button onclick=t()>Salvar senha</button><p id=r></p>"
@@ -76,8 +76,11 @@ static baixar_t dados[4] = {
     {"/pontos.kml", "application/vnd.google-earth.kml+xml", "attachment; filename=pontos.kml", NULL},
     {"/diagnostico.txt", "text/plain; charset=utf-8", "attachment; filename=diagnostico.txt", NULL},
 };
+static volatile int diag_baixado;
+int atualiza_diag_baixado(void) { return diag_baixado; }
 static esp_err_t baixar(httpd_req_t *r) {
     const baixar_t *d = r->user_ctx;
+    if (d == &dados[3]) diag_baixado = 1;
     httpd_resp_set_type(r, d->tipo);
     httpd_resp_set_hdr(r, "Content-Disposition", d->anexo);
     return httpd_resp_send(r, d->texto, HTTPD_RESP_USE_STRLEN);
@@ -337,7 +340,7 @@ void atualiza_parar(void) {
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, na_casa);
     if (radio_iniciado) { esp_wifi_stop(); esp_wifi_deinit(); radio_iniciado = 0; }
     if (interface) { esp_netif_destroy_default_wifi(interface); interface = NULL; }
-    com_ip = 0; casa_ip = 0; casa_quedas = 0; progresso = -1; erro = NULL;
+    diag_baixado = 0; com_ip = 0; casa_ip = 0; casa_quedas = 0; progresso = -1; erro = NULL;
     memset(&info, 0, sizeof info);
 }
 
