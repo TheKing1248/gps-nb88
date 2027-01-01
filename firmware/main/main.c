@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.8 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.9 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.8"
+#define VERSAO "5.9"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -109,7 +109,18 @@ static void texto(int x, int y, const char *s, int esc, uint16_t cor, uint16_t f
         spi_env(bloco, n, 1);
     }
 }
+// a tela mostra branco enquanto reinicia: a luz fica apagada (e travada) ate ter o que mostrar
+static void luz_antes_de_reiniciar(void) {
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+    gpio_set_direction(15, GPIO_MODE_OUTPUT);
+    gpio_set_level(15, 0);
+    gpio_hold_en(15);
+}
 static void tela_init(void) {
+    gpio_set_direction(15, GPIO_MODE_OUTPUT);
+    gpio_set_level(15, 0);
+    gpio_hold_dis(15);
+    esp_register_shutdown_handler(luz_antes_de_reiniciar);
     gpio_set_direction(4, GPIO_MODE_OUTPUT);
     gpio_set_direction(8, GPIO_MODE_OUTPUT);
     spi_bus_config_t bus = {.mosi_io_num = 6, .miso_io_num = -1, .sclk_io_num = 5,
