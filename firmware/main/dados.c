@@ -117,7 +117,7 @@ static int l_areas(int i, char *s, size_t max) {
     if (!i) return snprintf(s, max, BOM "DATA;HORA;TIPO;HECTARES;ALQUEIRE_GO;M2;PERIMETRO_M;PONTOS\r\n");
     area_t x = areas.a[i - 1];
     return snprintf(s, max, "%02d/%02d/%02d;%02d:%02d;%s;%.4f;%.4f;%.0f;%.0f;%d\r\n", x.d, x.mes, x.ano,
-                    x.h, x.min, x.modo ? "CANTOS" : "CAMINHADA", x.m2 / 10000, x.m2 / 48400, x.m2, x.per, x.n);
+                    x.h, x.min, x.modo == 2 ? "DISTANCIA" : x.modo ? "CANTOS" : "CAMINHADA", x.m2 / 10000, x.m2 / 48400, x.m2, x.per, x.n);
 }
 static int l_kml(int i, char *s, size_t max) {
     if (!i) return snprintf(s, max, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document>\r\n");

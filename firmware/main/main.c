@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.16 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.17 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,7 +34,7 @@
 #include "dados.h"
 #include "esp_partition.h"
 
-#define VERSAO "5.16"
+#define VERSAO "5.17"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -243,12 +243,19 @@ static void modo_gravacao(void) {
 typedef struct { double lat, lon, alt, hdop; int fix, sats, d, mes, ano, h, min, frases, vistos, sinal, bytes, v[5], f[5], antena; char ident[24]; int64_t quando;
                  double rumo, vel; int64_t rumo_em; } gps_t; // rumo em graus e velocidade em m/s; rumo_em: quando o rumo foi medido
 static gps_t gps = {.hdop = 99.9}; // escrito so pela tarefa do GPS
+// sistemas: 0 GPS, 1 BeiDou, 2 GLONASS, 3 Galileo, 4 outros (QZSS)
+typedef struct { uint8_t prn, elev, snr; uint16_t az; } sat_t;
+#define SPS 20 // satelites guardados por sistema
+#define USO 24 // usados por sistema (duas frases GSA)
+typedef struct { sat_t s[5][SPS]; uint8_t n[5], uso[5][USO], nuso[5], tem_gsa; float pdop, vdop; } ceu_t;
+static ceu_t ceu; // escrito so pela tarefa do GPS, com a trava abaixo
 static portMUX_TYPE trava = portMUX_INITIALIZER_UNLOCKED;
 static gps_t gps_ler(void) {
     portENTER_CRITICAL(&trava); gps_t g = gps; portEXIT_CRITICAL(&trava);
     if (esp_timer_get_time() - g.quando > 3000000) { g.fix = 0; g.sats = 0; }
     return g;
 }
+static ceu_t ceu_ler(void) { portENTER_CRITICAL(&trava); ceu_t c = ceu; portEXIT_CRITICAL(&trava); return c; }
 static int fuso = -3, formato = 1; // horas do UTC; 0 graus, 1 graus min, 2 graus min seg
 static double graus(const char *v, const char *h) {
     double x = atof(v), g = trunc(x / 100); // em double: lixo na serial nao estoura
@@ -266,7 +273,10 @@ static void nmea(char *l, gps_t *g) {
     char *f[20] = {0}; int n = 0;
     for (char *p = l; p && n < 20;) { f[n++] = p; p = strchr(p, ','); if (p) *p++ = 0; }
     if (strlen(f[0]) < 6) return;
+    // copia de trabalho do ceu; a cada posicao nova (GGA) as listas recomecam
+    static ceu_t w; static int novo_uso, novo_gsv[5];
     if (!strcmp(f[0] + 3, "GGA") && n > 9) {
+        novo_uso = 1; for (int i = 0; i < 5; i++) novo_gsv[i] = 1;
         g->fix = atoi(f[6]); g->sats = atoi(f[7]);
         g->hdop = *f[8] ? atof(f[8]) : 99.9;
         if (g->fix) { // posicao impossivel (lixo na serial que passou na soma) nao entra
@@ -278,11 +288,47 @@ static void nmea(char *l, gps_t *g) {
         // uma sequencia por constelacao: GP (GPS), BD/GB (BeiDou), GL, GA e outras
         int k = f[0][1] == 'G' && f[0][2] == 'P' ? 0 : f[0][2] == 'B' || f[0][1] == 'B' ? 1 : f[0][2] == 'L' ? 2 : f[0][2] == 'A' ? 3 : 4;
         static int forte[5]; // cada frase traz ate 4 satelites
-        if (atoi(f[2]) == 1) { g->v[k] = atoi(f[3]); forte[k] = 0; }
+        if (atoi(f[2]) == 1) {
+            // receptor de duas faixas manda uma sequencia por faixa: a segunda so acrescenta
+            if (novo_gsv[k]) { novo_gsv[k] = 0; g->v[k] = 0; forte[k] = 0; w.n[k] = 0; }
+            if (atoi(f[3]) > g->v[k]) g->v[k] = atoi(f[3]);
+        }
         for (int i = 7; i < n; i += 4) if (atoi(f[i]) > forte[k]) forte[k] = atoi(f[i]);
-        if (atoi(f[2]) == atoi(f[1])) g->f[k] = forte[k];
-        g->vistos = 0; g->sinal = 0;
-        for (int i = 0; i < 5; i++) { g->vistos += g->v[i]; if (g->f[i] > g->sinal) g->sinal = g->f[i]; }
+        for (int i = 4; i + 3 < n; i += 4) { // numero, elevacao, azimute, sinal
+            int prn = atoi(f[i]), el = atoi(f[i + 1]), az = atoi(f[i + 2]), snr = atoi(f[i + 3]);
+            if (prn < 1 || prn > 255) continue;
+            snr = snr < 0 ? 0 : snr > 99 ? 99 : snr;
+            int j = 0;
+            while (j < w.n[k] && w.s[k][j].prn != prn) j++;
+            if (j < w.n[k]) { if (snr > w.s[k][j].snr) w.s[k][j].snr = snr; continue; } // ja esta na lista
+            if (w.n[k] >= SPS) continue;
+            // elevacao 255 = ainda sem posicao no ceu (campo vazio)
+            w.s[k][w.n[k]++] = (sat_t){prn, !*f[i + 1] ? 255 : el < 0 ? 0 : el > 90 ? 90 : el, snr, az < 0 || az > 359 ? 0 : az};
+        }
+        if (atoi(f[2]) == atoi(f[1])) {
+            g->f[k] = forte[k];
+            portENTER_CRITICAL(&trava); ceu = w; portEXIT_CRITICAL(&trava);
+        }
+    } else if (!strcmp(f[0] + 3, "GSA") && n > 17) { // satelites usados na posicao: campos 3 a 14
+        int sis = n > 18 ? atoi(f[18]) : 0; // NMEA 4.1 diz o sistema no fim
+        int k = f[0][1] == 'G' && f[0][2] == 'P' ? 0 : f[0][2] == 'B' || f[0][1] == 'B' ? 1 : f[0][2] == 'L' ? 2 : f[0][2] == 'A' ? 3 : f[0][2] == 'Q' ? 4 : -1;
+        if (k < 0) k = sis == 1 ? 0 : sis == 2 ? 2 : sis == 3 ? 3 : sis == 4 ? 1 : sis >= 5 ? 4 : -1;
+        if (novo_uso) { novo_uso = 0; memset(w.nuso, 0, sizeof w.nuso); } // primeira frase desta posicao
+        for (int i = 3; i <= 14; i++) {
+            int prn = atoi(f[i]);
+            if (prn < 1 || prn > 255) continue;
+            int q = k;
+            // sem o sistema informado: procura o numero entre os satelites a vista, depois vai pela faixa
+            for (int s = 0; s < 5 && q < 0; s++)
+                for (int j = 0; j < w.n[s]; j++) if (w.s[s][j].prn == prn) { q = s; break; }
+            if (q < 0) q = prn <= 32 ? 0 : prn >= 65 && prn <= 96 ? 2 : prn >= 193 ? 4 : 1;
+            int j = 0;
+            while (j < w.nuso[q] && w.uso[q][j] != prn) j++;
+            if (j == w.nuso[q] && w.nuso[q] < USO) w.uso[q][w.nuso[q]++] = prn; // sem repetir
+        }
+        w.pdop = *f[15] ? atof(f[15]) : 0; w.vdop = *f[17] ? atof(f[17]) : 0;
+        w.tem_gsa = 1;
+        portENTER_CRITICAL(&trava); ceu = w; portEXIT_CRITICAL(&trava);
     } else if (!strcmp(f[0] + 3, "TXT") && n > 4) { // modulos chineses avisam o estado da antena
         if (strchr(f[4], '=') && !g->ident[0]) snprintf(g->ident, sizeof g->ident, "%s", f[4]);
         if (strstr(f[4], "ANTENNA OK")) g->antena = 1;
@@ -341,6 +387,7 @@ enum { CIMA, BAIXO, ESQ, DIR, OK, VOLTAR, MARCAR, MENU, MAIS, MENOS, AJUSTE, LIG
 static int mapa[N_TECLAS]; // mascara de cada tecla, aprendida ao ligar
 
 static int brilho = 4; // 0 (luz apagada, tela funcionando) a 5
+static int preco; // reais por hectare; 0 = nao mostrar valor
 static int passo_m = 3; // na caminhada, grava um ponto a cada tantos metros (1 a 200)
 static int bat_modo; // 0 porcentagem, 1 milivolts no pino, 2 escondida
 // o que acontece quando o tempo de tela acaba: 0 apaga so a luz, 1 desliga o LCD tambem
@@ -486,6 +533,14 @@ static void barra(void) {
     texto(48, 2, s, 1, BRANCO, AZUL);
     snprintf(s, sizeof s, "%02d/%02d/%02d %02d:%02d", g.d, g.mes, g.ano, g.h, g.min);
     texto(114, 2, s, 1, BRANCO, PRETO);
+    // nivel do sinal, de 0 (sem posicao) a 5; para medir, o ideal e 3 ou mais
+    int nivel = !g.fix ? 0 : g.hdop < 1 ? 5 : g.hdop < 1.5 ? 4 : g.hdop < 2.5 ? 3 : g.hdop < 4 ? 2 : 1;
+    for (int i = 0; i < 5; i++) {
+        ret(2 + i * 6, 13, 4, 8 - 2 * i, PRETO);
+        ret(2 + i * 6, 21 - 2 * i, 4, 2 + 2 * i, i < nivel ? VERDE : AZUL);
+    }
+    snprintf(s, sizeof s, "SINAL %d ", nivel);
+    texto(36, 13, s, 1, nivel >= 3 ? VERDE : BRANCO, PRETO);
     int pct = bateria_pct();
     if (bat_modo == 0) snprintf(s, sizeof s, carregando() ? "BAT+%3d%% " : "BAT %3d%% ", pct);
     else if (bat_modo == 1) snprintf(s, sizeof s, "%4dMV   ", bateria_volts());
@@ -671,10 +726,10 @@ static const char *const RUMOS[] = {"N", "NE", "L", "SE", "S", "SO", "O", "NO"};
 static int areas_salvar(void) { return dados_salvar(); }
 static void aviso(const char *t, uint16_t cor);
 static int area_guardar(const pos_t *v, int n, double per, int modo) { // 1 se nada ficou por salvar
-    if (n < 3) return 1;
+    if (n < (modo == 2 ? 2 : 3)) return 1; // modo 2 = so distancia: nao fecha a figura
     if (areas.n >= MAXA) { aviso(CHEIO, VERMELHO); return 0; }
     gps_t g = gps_ler();
-    areas.a[areas.n++] = (area_t){area_m2(v, n), per + dist(v[n - 1], v[0]), n, g.ano, modo, g.d, g.mes, g.h, g.min};
+    areas.a[areas.n++] = (area_t){modo == 2 ? 0 : area_m2(v, n), modo == 2 ? per : per + dist(v[n - 1], v[0]), n, g.ano, modo, g.d, g.mes, g.h, g.min};
     if (!areas_salvar()) { areas.n--; aviso("ERRO AO SALVAR", VERMELHO); return 0; }
     return 1;
 }
@@ -734,7 +789,7 @@ static void bussola_desenhar(int rumo, int vale, int tem) {
         }
     seta(120, 172, 40, 0, vale ? AMARELO : BRANCO);
 }
-static void mapinha(const pos_t *v, int n, int cantos) {
+static void mapinha(const pos_t *v, int n, int cantos, int fechar) {
     ret(MAPA_X - 2, mapa_y - 2, MAPA_L + 6, mapa_a + 6, PRETO);
     if (!n) { texto(48, mapa_y + 50, "O DESENHO APARECE AQUI", 1, BRANCO, PRETO); return; }
     double x, y, x0 = 0, x1 = 0, y0 = 0, y1 = 0;
@@ -756,13 +811,13 @@ static void mapinha(const pos_t *v, int n, int cantos) {
         ax = px; ay = py;
         if (i == n - 1) break;
     }
-    if (n > 2) linha(ax, ay, px0, py0, AMARELO);      // fechamento
+    if (n > 2 && fechar) linha(ax, ay, px0, py0, AMARELO); // fechamento
     ret(px0 - 2, py0 - 2, 6, 6, VERMELHO);            // inicio
     ret(ax - 2, ay - 2, 5, 5, BRANCO);                // ultimo ponto
 }
 // devolve 1 se a medicao acabou (salva ou apagada), 0 para continuar medindo
 static int fim_da_medicao(int n) {
-    if (n < 3) { med_n = 0; return 1; } // ainda nao ha area
+    if (n < (med_modo == 2 ? 2 : 3)) { med_n = 0; return 1; } // ainda nao ha o que salvar
     ret(0, 0, 240, 320, PRETO);
     linha_txt(60, AMARELO, "SALVAR MEDIÇÃO?");
     linha_txt(120, VERDE, "OK: SALVAR");
@@ -802,13 +857,13 @@ static int escolher_passo(void) {
 }
 // a memoria da caminhada encheu: salva o que foi medido e avisa; 0 se nao conseguiu salvar
 static int caminhada_cheia(void) {
-    double ha = area_m2(v, med_n) / 10000, dist_m = med_per;
+    double ha = med_modo == 2 ? 0 : area_m2(v, med_n) / 10000, dist_m = med_per;
     if (!medicao_guardar()) return 0;
     som_ok();
     ret(0, 0, 240, 320, PRETO);
     linha_txt(60, AMARELO, "MEMÓRIA CHEIA");
     linha_txt(100, VERDE, "CAMINHADA SALVA");
-    linha_txt(150, BRANCO, "%.4f HA", ha);
+    if (med_modo != 2) linha_txt(150, BRANCO, "%.4f HA", ha);
     linha_txt(176, BRANCO, "ANDOU %.0f M", dist_m);
     linha_txt(240, BRANCO, "COMECE OUTRA");
     linha_txt(296, BRANCO, "OK: SAIR");
@@ -816,7 +871,8 @@ static int caminhada_cheia(void) {
     for (int m = 0; !e(m, OK) && !e(m, VOLTAR); m = ler_tecla()) vTaskDelay(20);
     return 1;
 }
-static void medir_tela(int por_cantos) {
+static void medir_tela(int modo) { // 0 area andando, 1 area por cantos, 2 distancia andando
+    int por_cantos = modo == 1, so_dist = modo == 2;
     int desenhado = -1;
     int n = 0, rodando = !por_cantos; double per = 0; int64_t ult = 0; int cheia = 0;
     ret(0, 0, 240, 320, PRETO);
@@ -828,7 +884,7 @@ static void medir_tela(int por_cantos) {
         ncam &= ~1;
         if (ncam < 500 || !(v = malloc(ncam * sizeof *v))) { aviso("SEM MEMÓRIA", VERMELHO); return; } // nao comeca
     }
-    med_n = 0; med_per = 0; med_modo = por_cantos;
+    med_n = 0; med_per = 0; med_modo = modo;
     if (!por_cantos && !escolher_passo()) return;
     ret(0, 0, 240, 320, PRETO);
     for (;;) {
@@ -859,14 +915,23 @@ static void medir_tela(int por_cantos) {
         if (esp_timer_get_time() - ult > 500000) {
             ult = esp_timer_get_time();
             barra();
-            double a = n > 2 ? area_m2(v, n) : 0, fecha = n > 2 ? dist(v[n - 1], v[0]) : 0;
-            linha_txt(28, AMARELO, por_cantos ? "MEDIR POR CANTOS" : "MEDIR ANDANDO");
-            linha_txt(48, BRANCO, "%.4f HA", a / 10000);
-            linha_txt(68, BRANCO, "%.3f ALQ GO", a / 48400);
-            linha_txt(88, BRANCO, "%.0f M2", a);
-            linha_txt(108, BRANCO, "PERÍM %.0f M", per + fecha);
-            linha_txt(128, BRANCO, "DIST %.0f M (%d)", per, n);
-            if (n != desenhado) { desenhado = n; mapinha(v, n, por_cantos); }
+            if (so_dist) {
+                linha_txt(28, AMARELO, "MEDIR DISTÂNCIA");
+                linha_txt(48, VERDE, "ANDOU %.0f M", per);
+                linha_txt(68, BRANCO, "%.3f KM", per / 1000);
+                linha_txt(88, BRANCO, "EM RETA %.0f M", n ? dist(v[0], v[n - 1]) : 0.0);
+                linha_txt(108, BRANCO, "PONTOS %d", n);
+            } else {
+                double a = n > 2 ? area_m2(v, n) : 0, fecha = n > 2 ? dist(v[n - 1], v[0]) : 0;
+                linha_txt(28, AMARELO, por_cantos ? "ÁREA POR CANTOS" : "ÁREA ANDANDO");
+                linha_txt(48, BRANCO, "%.4f HA", a / 10000);
+                linha_txt(68, BRANCO, "%.3f ALQ GO", a / 48400);
+                if (preco) linha_txt(88, VERDE, "R$ %.2f", a / 10000 * preco);
+                else linha_txt(88, BRANCO, "%.0f M2", a);
+                linha_txt(108, BRANCO, "PERÍM %.0f M", per + fecha);
+                linha_txt(128, BRANCO, "DIST %.0f M (%d)", per, n);
+            }
+            if (n != desenhado) { desenhado = n; mapinha(v, n, por_cantos, !so_dist); }
             linha_txt(270, gps_bom(g) ? VERDE : VERMELHO, !por_cantos && !rodando ? "PAUSADO  OK:SEGUIR" :
                       !gps_bom(g) ? "SINAL FRACO" : por_cantos ? "OK: MARCA CANTO" : "GRAVANDO  OK:PAUSA");
             texto(6, 298, "BAIXO: ZERAR     VOLTAR: SAIR", 1, BRANCO, PRETO);
@@ -932,6 +997,7 @@ static void pontos_abrir(void) {
     static const int antigos[] = {1, 3, 5, 8, 10, 20, 50}; // ate a 5.14 era uma lista fixa
     if (!nvs_get_i32(h, "intervalo", &aj) && aj >= 0 && aj <= 6) passo_m = antigos[aj];
     if (!nvs_get_i32(h, "passo", &aj) && aj >= 1 && aj <= 200) passo_m = aj;
+    if (!nvs_get_i32(h, "preco", &aj) && aj >= 0 && aj <= 999999) preco = aj;
     char salva[MAXI][TAMI]; int32_t q; tam = sizeof salva;
     if (!nvs_get_i32(h, "nlista", &q) && q > 0 && q <= MAXI && !nvs_get_blob(h, "lista", salva, &tam) && tam == sizeof salva) {
         memcpy(lista, salva, sizeof lista); nlista = q;
@@ -1059,6 +1125,116 @@ static void ir_ate(void) {
     }
 }
 
+static const char *const SIS_NOME[] = {"GPS", "BEIDOU", "GLONASS", "GALILEO", "OUTROS"};
+static int sat_em_uso(const ceu_t *c, int k, int prn) {
+    for (int i = 0; i < c->nuso[k]; i++) if (c->uso[k][i] == prn) return 1;
+    return 0;
+}
+// ceu visto de cima: norte no alto, borda = horizonte, centro = em cima da cabeca
+static void ceu_desenhar(const ceu_t *c) {
+    ret(62, 150, 116, 122, PRETO);
+    texto(117, 152, "N", 1, VERMELHO, PRETO);
+    elipse(120, 216, 52, 52, 0, BRANCO);
+    elipse(120, 216, 26, 26, 0, AZUL);
+    for (int passada = 0; passada < 2; passada++) // os usados por cima
+        for (int k = 0; k < 5; k++)
+            for (int i = 0; i < c->n[k]; i++) {
+                sat_t s = c->s[k][i];
+                int uso = sat_em_uso(c, k, s.prn);
+                if (uso != passada || s.elev > 90) continue; // sem posicao no ceu: so na lista
+                double r = 50.0 * (90 - s.elev) / 90, a = s.az * RAD;
+                int x = 120 + (int)lround(r * sin(a)), y = 216 - (int)lround(r * cos(a));
+                if (uso) ret(x - 2, y - 2, 5, 5, VERDE);
+                else ret(x - 1, y - 1, 3, 3, BRANCO);
+            }
+}
+static void tela_satelites(void) {
+    int lista = 0; int64_t ult = 0;
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        int m = ler_tecla();
+        if (e(m, VOLTAR) || e(m, ESQ)) return;
+        if (e(m, OK) || e(m, DIR)) { lista = !lista; ret(0, 68, 240, 228, PRETO); ult = 0; }
+        if (esp_timer_get_time() - ult > 1000000) {
+            ult = esp_timer_get_time();
+            barra();
+            ceu_t c = ceu_ler(); gps_t g = gps_ler();
+            if (esp_timer_get_time() - g.quando > 3000000) memset(&c, 0, sizeof c); // receptor calado: nada vale
+            int vistos = 0, uso = 0;
+            for (int k = 0; k < 5; k++) { vistos += c.n[k]; uso += c.nuso[k]; }
+            char s[48];
+            linha_txt(28, AMARELO, "SATÉLITES");
+            linha_txt(48, VERDE, "EM USO: %d DE %d", c.tem_gsa ? uso : g.sats, vistos);
+            if (!lista) {
+                texto(6, 74, "SISTEMA   À VISTA  EM USO  SINAL", 1, AMARELO, PRETO);
+                for (int k = 0; k < 5; k++) {
+                    snprintf(s, sizeof s, "%-9s   %2d      %2d     %2d DB ", SIS_NOME[k], c.n[k], c.nuso[k], g.f[k]);
+                    texto(6, 88 + k * 12, s, 1, c.nuso[k] ? VERDE : BRANCO, PRETO);
+                }
+                ceu_desenhar(&c);
+                texto(6, 274, c.tem_gsa ? "VERDE: EM USO    BRANCO: SÓ À VISTA   " : "O RECEPTOR NÃO INFORMOU OS EM USO     ", 1, BRANCO, PRETO);
+                snprintf(s, sizeof s, "PDOP %.1f  HDOP %.1f  VDOP %.1f       ", fmin(c.pdop, 99.9), fmin(g.hdop, 99.9), fmin(c.vdop, 99.9));
+                texto(6, 286, s, 1, BRANCO, PRETO);
+            } else { // um por um: letra do sistema, numero e sinal; em verde com * os usados
+                texto(6, 72, "VERDE COM *: EM USO   NÚMERO: SINAL DB", 1, AMARELO, PRETO);
+                int q = 0;
+                for (int k = 0; k < 5; k++)
+                    for (int i = 0; i < c.n[k] && q < 64; i++, q++) {
+                        sat_t t = c.s[k][i]; int u = sat_em_uso(&c, k, t.prn);
+                        snprintf(s, sizeof s, "%c%02d %2d%c ", "GBREJ"[k], t.prn % 100, t.snr, u ? '*' : ' ');
+                        texto(6 + q % 4 * 58, 86 + q / 4 * 12, s, 1, u ? VERDE : BRANCO, PRETO);
+                    }
+                for (; q < 64; q++) texto(6 + q % 4 * 58, 86 + q / 4 * 12, "        ", 1, BRANCO, PRETO);
+                texto(6, 284, "G GPS  B BEIDOU  R GLONASS  E GALILEO ", 1, BRANCO, PRETO);
+            }
+            texto(6, 298, lista ? "OK: VER O CÉU        VOLTAR: SAIR" : "OK: VER UM POR UM    VOLTAR: SAIR", 1, BRANCO, PRETO);
+        }
+        vTaskDelay(15);
+    }
+}
+// diferenca de altura e inclinacao entre o ponto de partida e onde a pessoa esta
+static void tela_declive(void) {
+    int tem_a = 0, n_alt = 0; pos_t a = {0, 0}; double alt_a = 0, alt = 0; int64_t ult = 0;
+    ret(0, 0, 240, 320, PRETO);
+    for (;;) {
+        int m = ler_tecla(); gps_t g = gps_ler(); pos_t aqui = {g.lat, g.lon};
+        if (e(m, VOLTAR) || e(m, ESQ)) return;
+        if (e(m, OK)) {
+            if (!gps_bom(g) || !n_alt) aviso("SEM SINAL BOM", VERMELHO);
+            else { a = aqui; alt_a = alt; tem_a = 1; }
+            ret(0, 24, 240, 272, PRETO); ult = 0;
+        }
+        if (esp_timer_get_time() - ult > 500000) {
+            ult = esp_timer_get_time();
+            barra();
+            // media das ultimas leituras: a altitude do GPS sobe e desce sozinha
+            if (gps_bom(g)) { alt = n_alt ? alt * 0.7 + g.alt * 0.3 : g.alt; n_alt = 1; }
+            linha_txt(28, AMARELO, "ALTURA E DECLIVE");
+            linha_txt(52, BRANCO, "ALTITUDE %.1f M", alt);
+            if (!tem_a) {
+                linha_txt(100, BRANCO, "VÁ AO PONTO DE");
+                linha_txt(124, BRANCO, "PARTIDA E APERTE OK");
+            } else {
+                double d = dist(a, aqui), h = alt - alt_a;
+                linha_txt(90, VERDE, "DISTÂNCIA %.1f M", d);
+                linha_txt(114, VERDE, "ALTURA %+.1f M", h);
+                if (d >= 10) {
+                    linha_txt(138, VERDE, "DECLIVE %.1f%%", h / d * 100);
+                    linha_txt(162, VERDE, "ÂNGULO %.1f°", atan2(h, d) / RAD);
+                    linha_txt(186, BRANCO, "NA RAMPA %.1f M", hypot(d, h));
+                } else {
+                    linha_txt(138, BRANCO, "ANDE 10 M OU MAIS");
+                    linha_txt(162, PRETO, ""); linha_txt(186, PRETO, "");
+                }
+            }
+            texto(6, 232, "A ALTITUDE DO GPS ERRA ALGUNS METROS.", 1, AMARELO, PRETO);
+            texto(6, 244, "USE EM TRECHOS LONGOS OU INCLINADOS.", 1, AMARELO, PRETO);
+            linha_txt(268, gps_bom(g) ? VERDE : VERMELHO, !gps_bom(g) ? "SINAL FRACO" : tem_a ? "OK: NOVA PARTIDA" : "OK: MARCAR PARTIDA");
+            linha_txt(296, BRANCO, "VOLTAR: SAIR");
+        }
+        vTaskDelay(15);
+    }
+}
 static void tela_bussola(void) {
     int antes = -999; int64_t ult = 0;
     ret(0, 0, 240, 320, PRETO);
@@ -1092,18 +1268,24 @@ static void ver_areas(int modo) {
         for (int j = 0, c = 0; j < areas.n; j++) if (areas.a[j].modo == modo && c++ == k) i = j;
         if (desenhar) {
             desenhar = 0; ret(0, 0, 240, 320, PRETO); barra();
-            linha_txt(30, AMARELO, modo ? "MEDIDAS POR CANTOS" : "MEDIDAS ANDANDO");
+            linha_txt(30, AMARELO, modo == 2 ? "DISTÂNCIAS" : modo ? "ÁREAS POR CANTOS" : "ÁREAS ANDANDO");
             if (i < 0) linha_txt(100, BRANCO, "NADA SALVO");
             else {
                 area_t a = areas.a[i];
                 linha_txt(66, BRANCO, "%d DE %d", k + 1, total);
                 linha_txt(92, BRANCO, "%02d/%02d/%04d %02d:%02d", a.d, a.mes, 2000 + a.ano, a.h, a.min);
-                linha_txt(128, VERDE, "%.4f HA", a.m2 / 10000);
-                linha_txt(154, VERDE, "%.3f ALQ GO", a.m2 / 48400);
-                linha_txt(180, VERDE, "%.0f M2", a.m2);
-                linha_txt(206, BRANCO, "PERÍM %.0f M", a.per);
-                linha_txt(232, BRANCO, "PONTOS %d", a.n);
-                linha_txt(270, BRANCO, confirma ? "DIREITA: APAGA!" : "DIREITA 2X APAGA");
+                if (modo == 2) {
+                    linha_txt(128, VERDE, "ANDOU %.0f M", a.per);
+                    linha_txt(154, VERDE, "%.3f KM", a.per / 1000);
+                } else {
+                    linha_txt(128, VERDE, "%.4f HA", a.m2 / 10000);
+                    linha_txt(154, VERDE, "%.3f ALQ GO", a.m2 / 48400);
+                    linha_txt(180, VERDE, "%.0f M2", a.m2);
+                    linha_txt(204, BRANCO, "PERÍM %.0f M", a.per);
+                    if (preco) linha_txt(250, VERDE, "R$ %.2f", a.m2 / 10000 * preco);
+                }
+                linha_txt(227, BRANCO, "PONTOS %d", a.n);
+                linha_txt(273, BRANCO, confirma ? "DIREITA: APAGA!" : "DIREITA 2X APAGA");
             }
             linha_txt(296, BRANCO, "VOLTAR: SAIR");
         }
@@ -1127,7 +1309,7 @@ static void tela_memoria(void) {
     ret(0, 0, 240, 320, PRETO); barra();
     linha_txt(30, AMARELO, "USO DE MEMÓRIA");
     linha_txt(70, BRANCO, "PONTOS %d DE %d", pontos.n, MAXP);
-    linha_txt(96, BRANCO, "ÁREAS %d DE %d", areas.n, MAXA);
+    linha_txt(96, BRANCO, "MEDIDAS %d DE %d", areas.n, MAXA);
     linha_txt(134, BRANCO, "USADO: %d%%", uso_dados());
     linha_txt(160, BRANCO, "RAM LIVRE %d KB", (int)(esp_get_free_heap_size() / 1024));
     linha_txt(186, BRANCO, "FLASH TOTAL 16 MB");
@@ -1141,21 +1323,22 @@ static void tela_salvos(void) {
         ret(0, 0, 240, 320, PRETO); barra();
         linha_txt(30, AMARELO, "MEUS DADOS");
         for (;;) {
-            char l[4][24];
+            char l[5][24];
             snprintf(l[0], 24, "PONTOS (%d)", pontos.n);
-            snprintf(l[1], 24, "ANDANDO (%d)", contar_areas(0));
+            snprintf(l[1], 24, "ÁREA ANDANDO (%d)", contar_areas(0));
             snprintf(l[2], 24, "POR CANTOS (%d)", contar_areas(1));
-            snprintf(l[3], 24, "MEMÓRIA");
-            for (int i = 0; i < 4; i++)
+            snprintf(l[3], 24, "DISTÂNCIAS (%d)", contar_areas(2));
+            snprintf(l[4], 24, "MEMÓRIA");
+            for (int i = 0; i < 5; i++)
                 texto(12, 76 + i * 32, l[i], 2, i == sel ? BRANCO : VERDE, i == sel ? VERMELHO : PRETO);
             int m;
             do { vTaskDelay(20); m = ler_tecla(); } while (!m);
-            if (m == mapa[CIMA]) sel = (sel + 3) % 4;
-            if (m == mapa[BAIXO]) sel = (sel + 1) % 4;
+            if (m == mapa[CIMA]) sel = (sel + 4) % 5;
+            if (m == mapa[BAIXO]) sel = (sel + 1) % 5;
             if (e(m, VOLTAR) || e(m, ESQ) || e(m, MENU)) return;
             if (m == mapa[OK]) break;
         }
-        if (sel == 0) ir_ate(); else if (sel == 3) tela_memoria(); else ver_areas(sel - 1);
+        if (sel == 0) ir_ate(); else if (sel == 4) tela_memoria(); else ver_areas(sel - 1);
     }
 }
 
@@ -1320,7 +1503,7 @@ static void verificar_memoria(void) {
     }
     for (int i = 0; i < areas.n; i++) {
         area_t a = areas.a[i];
-        if (!isfinite(a.m2) || !isfinite(a.per) || a.m2 < 0 || a.per < 0 || a.n < 3) { fora++; continue; }
+        if (!isfinite(a.m2) || !isfinite(a.per) || a.m2 < 0 || a.per < 0 || a.n < (a.modo == 2 ? 2 : 3)) { fora++; continue; }
         areas.a[na++] = a;
     }
     if (np != pontos.n) { pontos.n = np; ok &= pontos_salvar(); }
@@ -1408,6 +1591,33 @@ static void tela_calibrar(void) {
     bat_fator = f; ajuste_salvar("batfator", f);
     aviso("CALIBRADA", VERDE);
 }
+// numero de ate 6 algarismos; devolve o novo valor, ou o que estava se cancelar
+static int tela_numero(const char *titulo, const char *nota, int valor) {
+    char d[8];
+    snprintf(d, sizeof d, "%06d", valor < 0 ? 0 : valor > 999999 ? 999999 : valor);
+    int pos = 5;
+    ret(0, 0, 240, 320, PRETO);
+    linha_txt(30, AMARELO, "%s", titulo);
+    linha_txt(70, BRANCO, "%s", nota);
+    linha_txt(190, BRANCO, "CIMA/BAIXO: NÚMERO");
+    linha_txt(214, BRANCO, "ESQ/DIR: POSIÇÃO");
+    linha_txt(250, VERDE, "OK: SALVAR");
+    linha_txt(296, BRANCO, "VOLTAR: CANCELAR");
+    for (;;) {
+        for (int i = 0; i < 6; i++) {
+            char c[2] = {d[i], 0};
+            texto(66 + i * 18, 120, c, 3, i == pos ? BRANCO : VERDE, i == pos ? VERMELHO : PRETO);
+        }
+        int m;
+        do { vTaskDelay(20); m = ler_tecla(); } while (!m);
+        if (e(m, VOLTAR)) return valor;
+        if (m == mapa[CIMA]) d[pos] = d[pos] == '9' ? '0' : d[pos] + 1;
+        if (m == mapa[BAIXO]) d[pos] = d[pos] == '0' ? '9' : d[pos] - 1;
+        if (m == mapa[DIR]) pos = (pos + 1) % 6;
+        if (m == mapa[ESQ]) pos = (pos + 5) % 6;
+        if (m == mapa[OK]) return atoi(d);
+    }
+}
 // menu em lista; devolve a posicao escolhida, ou -1 (voltar), -2 (folha), -3 (alfinete), -4 (engrenagem)
 static int menu_escolher(const char *titulo, const char *const *nomes_item, int n, int *sel) {
     int letras = 0;
@@ -1440,7 +1650,9 @@ static void ajustes_grupo(const char *titulo, const int *ids, int n) {
         linha_txt(30, AMARELO, "%s", titulo);
         static const char *bat[] = {"PORCENTO", "MILIVOLT", "OCULTA"};
         static const char *cor[2][4] = {{"VERDE", "AZUL CLARO", "LARANJA", "ROSA"}, {"VERDE", "AZUL", "LARANJA", "ROXO"}};
-        char l[17][24];
+        char l[18][24];
+        if (preco) snprintf(l[17], 24, "PREÇO/HA: R$ %d", preco);
+        else snprintf(l[17], 24, "PREÇO/HA: NÃO");
         snprintf(l[16], 24, lcd_modo ? "DEPOIS: DESLIGA LCD" : "DEPOIS: SÓ A LUZ");
         snprintf(l[15], 24, "CALIBRAR BATERIA");
         if (TERMICAS[termica]) snprintf(l[14], 24, "PROTEÇÃO: %d°C", TERMICAS[termica]);
@@ -1482,6 +1694,9 @@ static void ajustes_grupo(const char *titulo, const int *ids, int n) {
             else { destaque = (destaque + d + 4) % 4; ajuste_salvar("cor", destaque); }
             ret(0, 0, 240, 320, PRETO);
         }
+        else if (sel == 17) {
+            if (e(m, OK)) { preco = tela_numero("PREÇO POR HECTARE", "0 = NÃO MOSTRAR", preco); ajuste_salvar("preco", preco); ret(0, 0, 240, 320, PRETO); }
+        }
         else if (sel == 16) { lcd_modo = !lcd_modo; ajuste_salvar("lcdoff", lcd_modo); }
         else if (sel == 15) { if (e(m, OK)) { tela_calibrar(); ret(0, 0, 240, 320, PRETO); } }
         else if (sel == 14) { termica = (termica + d + 6) % 6; ajuste_salvar("termica", termica); }
@@ -1508,9 +1723,9 @@ static void ajustes_grupo(const char *titulo, const int *ids, int n) {
 }
 static void tela_ajustes(void) {
     static const char *grupo[] = {"TELA", "GPS E MEDIDAS", "SOM", "ENERGIA", "SISTEMA"};
-    static const int tela[] = {0, 5, 6, 12, 16}, gps_med[] = {1, 2, 8}, audio[] = {10, 11}, energia[] = {4, 15, 14}, sistema[] = {3, 13};
+    static const int tela[] = {0, 5, 6, 12, 16}, gps_med[] = {1, 2, 8, 17}, audio[] = {10, 11}, energia[] = {4, 15, 14}, sistema[] = {3, 13};
     static const int *const ids[] = {tela, gps_med, audio, energia, sistema};
-    static const int quantos[] = {5, 3, 2, 3, 2};
+    static const int quantos[] = {5, 4, 2, 3, 2};
     int sel = 0;
     for (;;) {
         int g = menu_escolher("AJUSTES", grupo, 5, &sel);
@@ -1690,7 +1905,7 @@ static void diag_sistema(void) {
     gps_t g = gps_ler();
     anexa(diag, sizeof diag, "precisao: hdop=%.1f fix=%d rumo=%.0f vel=%.1fm/s rumo_valido=%d\r\n", g.hdop, g.fix, g.rumo, g.vel, rumo_vale(g));
     anexa(diag, sizeof diag, "tela_e_som: tema=%d cor=%d lcd_desliga=%d som=%d\r\n", tema, destaque, lcd_modo, som);
-    anexa(diag, sizeof diag, "medidas: fuso=%d formato=%d passo=%dm\r\n", fuso, formato, passo_m);
+    anexa(diag, sizeof diag, "medidas: fuso=%d formato=%d passo=%dm preco=%d\r\n", fuso, formato, passo_m, preco != 0);
     nvs_handle_t h; char rede = 0, ult[96] = "nunca usada"; size_t t = sizeof ult, tr = 0;
     if (!nvs_open("nb88", NVS_READONLY, &h)) {
         rede = !nvs_get_str(h, "redessid", NULL, &tr) && tr > 1;
@@ -1718,6 +1933,9 @@ static void diag_gerar(void) {
     anexa(diag, sizeof diag, "gps: bytes=%d frases=%d antena=%d chip=%.23s\r\n", g.bytes, g.frases, g.antena, g.ident);
     anexa(diag, sizeof diag, "satelites vistos/sinal maximo dB: gps=%d/%d beidou=%d/%d glonass=%d/%d galileo=%d/%d outros=%d/%d\r\n",
           g.v[0], g.f[0], g.v[1], g.f[1], g.v[2], g.f[2], g.v[3], g.f[3], g.v[4], g.f[4]);
+    ceu_t c = ceu_ler();
+    anexa(diag, sizeof diag, "satelites em uso: gps=%d beidou=%d glonass=%d galileo=%d outros=%d informado=%d pdop=%.1f vdop=%.1f\r\n",
+          c.nuso[0], c.nuso[1], c.nuso[2], c.nuso[3], c.nuso[4], c.tem_gsa, c.pdop, c.vdop);
     anexa(diag, sizeof diag, "ajustes: brilho=%d apaga=%d termica=%d pontos=%d areas=%d nomes=%d\r\n",
           brilho, apaga, termica, pontos.n, areas.n, nlista);
     diag_sistema();
@@ -2025,8 +2243,8 @@ static int resumo(char info[][40], int desligando) {
         snprintf(info[n++], 40, "LIGADO POR %dH %02dMIN", min / 60, min % 60);
     }
     snprintf(info[n++], 40, "BATERIA %d%%", bateria_pct());
-    snprintf(info[n++], 40, "%d PONTOS   %d ÁREAS", pontos.n, areas.n);
-    if (areas.n) snprintf(info[n++], 40, "TOTAL MEDIDO: %.2f HA", ha);
+    snprintf(info[n++], 40, "%d PONTOS   %d ÁREAS", pontos.n, contar_areas(0) + contar_areas(1));
+    if (ha > 0) snprintf(info[n++], 40, "TOTAL MEDIDO: %.2f HA", ha);
     else if (!desligando) snprintf(info[n++], 40, "VÁ PARA UM LOCAL ABERTO");
     return n;
 }
@@ -2108,10 +2326,10 @@ static int confirmar(const char *titulo, const char *l1, const char *l2) { // DI
 // apaga os itens gravados; teclas e calibracao da bateria sao do aparelho e ficam
 static int apagar_gravados(int tudo) {
     static const char *const chaves[] = {
-        "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", "passo", // ajustes
+        "apaga", "bateria", "brilho", "cor", "formato", "fuso", "intervalo", "lcdoff", "som", "tema", "termica", "passo", "preco", // ajustes
         "pontos", "nomes", "figuras", "areas", "lista", "nlista", "senhatxt", "redessid", "redesenha", "registros",
         "partidas", "falhas", "ultfalha", "senhawifi", "ultnet"};
-    int n = tudo ? sizeof chaves / sizeof *chaves : 12;
+    int n = tudo ? sizeof chaves / sizeof *chaves : 13;
     nvs_handle_t h;
     if (nvs_open("nb88", NVS_READWRITE, &h)) return 0;
     int ok = !tudo || dados_zerar();
@@ -2166,6 +2384,16 @@ static void grupo_aparelho(void) {
         if (r < 0) return;
         if (r == 0) tela_versao(); else if (r == 1) tela_teste(); else if (r == 2) verificar_memoria(); else if (r == 3) modo_restauracao();
         else { so_diagnostico = 1; tela_atualizar(); so_diagnostico = 0; }
+    }
+}
+static int grupo_navegar(void) { // 0 se saiu pela engrenagem na tela da posicao
+    static const char *nome[] = {"IR ATÉ UM PONTO", "BÚSSOLA", "MINHA POSIÇÃO", "SATÉLITES"};
+    int sel = 0;
+    for (;;) {
+        int r = menu_escolher("NAVEGAR", nome, 4, &sel);
+        if (r < 0) return 1;
+        if (r == 0) ir_ate(); else if (r == 1) tela_bussola(); else if (r == 3) tela_satelites();
+        else if (!tela_gps(1)) return 0;
     }
 }
 static void grupo_extras(void) {
@@ -2225,8 +2453,8 @@ void app_main(void) {
         ret(0, 0, 240, 320, PRETO);
     }
     // dois menus: o alfinete (medir e posicao) e a engrenagem (o resto, em grupos)
-    static const char *medir_nome[] = {"MARCAR PONTO", "MAPA DOS PONTOS", "MEDIR ANDANDO", "MEDIR POR CANTOS",
-                                       "IR ATÉ UM PONTO", "MINHA POSIÇÃO", "BÚSSOLA"};
+    static const char *medir_nome[] = {"MARCAR PONTO", "MAPA DOS PONTOS", "ÁREA ANDANDO", "ÁREA POR CANTOS",
+                                       "DISTÂNCIA", "ALTURA E DECLIVE", "NAVEGAR"};
     static const char *menu_nome[] = {"MEUS DADOS", "CONEXÕES", "AJUSTES", "APARELHO", "EXTRAS", "DESLIGAR"};
     int pin = tela_gps(0); // liga ja mostrando o sinal
     int sel_medir = 0, sel_menu = 0;
@@ -2241,9 +2469,9 @@ void app_main(void) {
             else if (r == 1) mapa_pontos();
             else if (r == 2) medir(0);
             else if (r == 3) medir(1);
-            else if (r == 4) ir_ate();
-            else if (r == 5) pin = tela_gps(1);
-            else tela_bussola();
+            else if (r == 4) medir(2);
+            else if (r == 5) tela_declive();
+            else pin = grupo_navegar();
         } else {
             if (r == 0) tela_salvos();
             else if (r == 1) grupo_conexoes(0);
