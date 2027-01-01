@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 #include "esp_system.h"
 #include "tusb.h"
+#include "device/dcd.h"
 #include "pendrive.h"
 #include "atualiza.h"
 
@@ -63,9 +64,13 @@ int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const cmd[16], void *buf, uint16_t 
 
 int pendrive(uint8_t *d, int (*sair)(int)) {
     disco = d; ejetado = 0;
-    usb_phy_config_t cfg = {.controller = USB_PHY_CTRL_OTG, .otg_mode = USB_OTG_MODE_DEVICE, .target = USB_PHY_TARGET_INT};
-    usb_phy_handle_t phy;
-    if (usb_new_phy(&cfg, &phy) || !tusb_init()) return 0;
+    static int iniciado; // a pilha USB e ligada uma vez; depois so conecta e desconecta
+    if (!iniciado) {
+        usb_phy_config_t cfg = {.controller = USB_PHY_CTRL_OTG, .otg_mode = USB_OTG_MODE_DEVICE, .target = USB_PHY_TARGET_INT};
+        usb_phy_handle_t phy;
+        if (usb_new_phy(&cfg, &phy) || !tusb_init()) return 0;
+        iniciado = 1;
+    } else tud_connect();
     TickType_t ult = 0;
     for (;;) {
         tud_task_ext(10, false);
@@ -75,7 +80,13 @@ int pendrive(uint8_t *d, int (*sair)(int)) {
         }
         if (xTaskGetTickCount() - ult > pdMS_TO_TICKS(30)) {
             ult = xTaskGetTickCount();
-            if (sair(tud_mounted()) || (ejetado && atualiza_progresso() < 0)) return 1;
+            if (sair(tud_mounted()) || (ejetado && atualiza_progresso() < 0)) {
+                // sai do barramento sem reiniciar o aparelho e esquece a conexao
+                tud_disconnect();
+                dcd_event_bus_signal(0, DCD_EVENT_UNPLUGGED, false);
+                for (int i = 0; i < 20; i++) { tud_task_ext(5, false); vTaskDelay(1); }
+                return 1;
+            }
             vTaskDelay(1);
         }
     }

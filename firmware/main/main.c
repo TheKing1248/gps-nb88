@@ -1,4 +1,4 @@
-// Firmware NB-88 v5.10 (experimental). Pinos em ../HARDWARE.md
+// Firmware NB-88 v5.11 (experimental). Pinos em ../HARDWARE.md
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +29,7 @@
 #include "fonte.h"
 #include "pendrive.h"
 
-#define VERSAO "5.10"
+#define VERSAO "5.11"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -1099,9 +1099,6 @@ static void led46(int pct) {
 static char pts[4096], ars[5120], kml[9216];
 static char diag[4096], registros[1600];
 static void gerar_arquivos(void);
-#define MARCA_MENU 0x4E420000u
-static RTC_NOINIT_ATTR uint32_t voltar_menu; // sobrevive ao reinicio
-static void reiniciar_no_menu(int item) { voltar_menu = MARCA_MENU | item; esp_restart(); }
 static int so_diagnostico; // a tela do Wi-Fi aberta so para entregar o diagnostico
 static void tela_atualizar(void) {
     char senha[20] = "";
@@ -1400,16 +1397,15 @@ static void tela_ajustes(void) {
     }
 }
 
+static int usb_antes = -1, usb_pct = -1; // o que ja esta desenhado
 static int usb_sair(int conectado) {
     if (quente()) return 1; // reinicia, e a tela principal desliga
-    static int antes = -1;
-    if (conectado != antes) {
-        antes = conectado;
+    if (conectado != usb_antes) {
+        usb_antes = conectado;
         linha_txt(120, conectado ? VERDE : AMARELO, conectado ? "CONECTADO" : "LIGUE O CABO USB");
     }
-    static int pct_antes = -1;
     int pct = atualiza_progresso();
-    if (pct != pct_antes) { pct_antes = pct; if (pct >= 0) linha_txt(190, AMARELO, "ATUALIZANDO %d%%", pct); }
+    if (pct != usb_pct) { usb_pct = pct; if (pct >= 0) linha_txt(190, AMARELO, "ATUALIZANDO %d%%", pct); }
     int m = ler_tecla();
     return e(m, VOLTAR);
 }
@@ -1618,6 +1614,7 @@ static void modo_pendrive(void) {
     linha_txt(30, AMARELO, "MODO USB");
     linha_txt(240, BRANCO, "ATUALIZAR: USE O APP");
     linha_txt(296, BRANCO, "VOLTAR: SAIR");
+    usb_antes = -1; usb_pct = -1;
     if (!pendrive(disco, usb_sair)) { free(disco); aviso("ERRO NO USB", VERMELHO); return; }
     // so troca a lista se o arquivo voltou com pelo menos um nome
     char nova[MAXI][TAMI] = {0};
@@ -1626,9 +1623,11 @@ static void modo_pendrive(void) {
         nvs_handle_t h;
         if (q > 0 && !nvs_open("nb88", NVS_READWRITE, &h)) {
             nvs_set_blob(h, "lista", nova, sizeof nova); nvs_set_i32(h, "nlista", q); nvs_commit(h); nvs_close(h);
+            memcpy(lista, nova, sizeof lista); nlista = q; // vale sem reiniciar
         }
     }
-    reiniciar_no_menu(1); // reiniciar devolve o USB ao estado normal
+    free(disco);
+    while (teclas()) vTaskDelay(20);
 }
 
 // recorta o segmento na area do mapa (Liang-Barsky) e desenha o que sobrar
@@ -2061,12 +2060,8 @@ void app_main(void) {
     static const char *medir_nome[] = {"MARCAR PONTO", "MAPA DOS PONTOS", "MEDIR ANDANDO", "MEDIR POR CANTOS",
                                        "IR ATÉ UM PONTO", "MINHA POSIÇÃO"};
     static const char *menu_nome[] = {"MEUS DADOS", "CONEXÕES", "AJUSTES", "APARELHO", "EXTRAS", "DESLIGAR"};
-    // depois do modo USB o aparelho reinicia: voltar para CONEXOES
-    int volta = esp_reset_reason() == ESP_RST_SW && voltar_menu == (MARCA_MENU | 1);
-    voltar_menu = 0;
-    int pin = volta ? 0 : tela_gps(0); // liga ja mostrando o sinal
-    int sel_medir = 0, sel_menu = volta ? 1 : 0;
-    if (volta) { while (teclas()) vTaskDelay(20); grupo_conexoes(2); }
+    int pin = tela_gps(0); // liga ja mostrando o sinal
+    int sel_medir = 0, sel_menu = 0;
     for (;;) {
         int r = pin ? menu_escolher("MEDIR", medir_nome, 6, &sel_medir) : menu_escolher("MENU", menu_nome, 6, &sel_menu);
         if (r == -1) { pin = tela_gps(0); continue; } // volta a tela inicial
