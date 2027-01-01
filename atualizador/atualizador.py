@@ -170,6 +170,22 @@ def enviar_cabo():
     raise ValueError("nao achei o GPS no cabo: no GPS abra MODO USB e ligue o cabo")
 
 
+def diagnostico():
+    try:
+        with direto.open(GPS + "/diagnostico.txt", timeout=10) as r:
+            dados = r.read(20000)
+    except urllib.error.HTTPError:
+        raise ValueError("o firmware do GPS nao tem diagnostico (precisa da versao 5.7)")
+    except OSError:
+        raise ValueError("nao achei o GPS: abra WI-FI no GPS e entre na rede LandMeter-GPS")
+    pasta = os.path.join(os.path.expanduser("~"), "Downloads")
+    os.makedirs(pasta, exist_ok=True)
+    caminho = os.path.join(pasta, time.strftime("diagnostico-gps-%Y%m%d-%H%M%S.txt"))
+    with open(caminho, "wb") as f:
+        f.write(dados)
+    return "Diagnostico salvo em " + caminho
+
+
 def executar(funcao):
     with trava:
         if estado["ocupado"]:
@@ -199,6 +215,8 @@ progress{width:100%}</style>
 <button onclick="p('wifi')">Enviar pelo Wi-Fi</button>
 <p><b>Cabo:</b> no GPS abra MODO USB e ligue o cabo USB.<br>
 <button onclick="p('cabo')">Enviar pelo cabo</button>
+<h3>Diagnostico (para pedir melhorias)</h3>
+<p>Com o computador na rede LandMeter-GPS: <button onclick="p('diag')">Salvar diagnostico do GPS</button>
 <p id=m></p><progress id=g max=100 value=0></progress>
 <p>Quando a tela do GPS voltar, aperte uma tecla. Sem isso a versao anterior volta.
 <script>
@@ -244,7 +262,7 @@ class Pagina(BaseHTTPRequestHandler):
         if n > MAXIMO:
             return self.responder(413, "text/plain", b"grande demais")
         corpo = self.rfile.read(n)
-        acoes = {"/github": baixar_github, "/wifi": enviar_wifi, "/cabo": enviar_cabo,
+        acoes = {"/github": baixar_github, "/wifi": enviar_wifi, "/cabo": enviar_cabo, "/diag": diagnostico,
                  "/arquivo": lambda: usar(corpo, "arquivo")}
         if self.path not in acoes:
             return self.responder(404, "text/plain", b"nao")
