@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.26)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.27)
 
 ## Botões
 
