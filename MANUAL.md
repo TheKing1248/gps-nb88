@@ -1,4 +1,4 @@
-# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.22)
+# Manual rápido: GPS LandMeter ZL190 Plus (firmware 5.23)
 
 ## Botões
 
@@ -166,6 +166,8 @@ Medidas feitas antes da 5.22 não têm desenho.
 - **Sol e lua:** Esquerda/Direita muda o dia, Cima/Baixo pula uma semana, OK volta para hoje. Mostra o nascer e o
   pôr do sol, a duração do dia, a fase da lua e as datas das próximas quatro mudanças de fase.
 
-## Duas teclas ao mesmo tempo
+## Esquerda e Direita ao mesmo tempo
 
-Até a 5.21, apertar duas setas da mesma fileira ao mesmo tempo podia desligar o aparelho. Corrigido na 5.22.
+Até a 5.22, segurar Esquerda e Direita juntas por 3 segundos entrava no modo de gravação pelo fio: a tela ficava
+preta e só o botão de reset trazia o aparelho de volta. Na 5.23 esse atalho saiu. O modo de gravação pelo fio
+agora fica em MENU > Aparelho > Restaurar > Gravar pelo fio, com confirmação.
