@@ -177,6 +177,8 @@ def portas_mac(texto=None):
     for bloco in re.split(r"(?m)^.*\+-o .*<class IOUSBHostDevice.*$", texto)[1:]:
         if re.search(r'"idVendor" = 12346\b', bloco):  # 0x303A
             achadas += re.findall(r'"IOCalloutDevice" = "([^"]+)"', bloco)
+    if "idVendor" not in texto:  # saida num formato inesperado: melhor tentar todas do que nenhuma
+        return todas
     return [p for p in achadas if p.startswith("/dev/cu.")]
 
 
@@ -200,7 +202,7 @@ def enviar_cabo():
                 s.escrever(bloco)
                 s.resposta(b"." if i + 4096 < len(dados) else b"\n", 30)
                 estado["pct"] = min(99, (i + len(bloco)) * 100 // len(dados))
-            return "Gravado e conferido. O GPS vai reiniciar: quando a tela voltar, APERTE UMA TECLA."
+            return "Gravado e conferido. O GPS vai reiniciar: quando a tela voltar, aperte a tecla OK."
         except ValueError as e:
             if "nao respondeu" in str(e) and estado["pct"] < 0:
                 continue  # outra porta qualquer
