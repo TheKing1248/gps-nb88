@@ -34,7 +34,7 @@
 #include "dados.h"
 #include "esp_partition.h"
 
-#define VERSAO "5.19"
+#define VERSAO "5.20"
 #define PRETO 0x0000
 #define BRANCO 0xFFFF
 #define VERDE 0x07E0
@@ -214,11 +214,12 @@ static void bip(const int *notas, int n, int ms) {
 static void som_ok(void) { static const int n[] = {1047, 1319, 1568}; if (som) bip(n, 3, 120); }
 static int medicao_guardar(void);
 static void led46(int pct);
+static void led45(int pct);
 static void tela_carga(void);
 static void tela_despedida(void);
 static void desligar(void) {
     medicao_guardar();
-    led46(0);
+    led46(0); led45(0);
     esp_wifi_stop(); // sem efeito se o Wi-Fi nao estiver ligado
     tela_despedida(); // dura 5 segundos
     while (teclas()) vTaskDelay(50);
@@ -1462,17 +1463,22 @@ static void tela_versao(void) { // "sobre o aparelho"
 }
 
 // LED no GPIO 46 (o firmware original o chama de "uvLed"); apaga ao sair da tela
-static void led46(int pct) {
-    static int pronto;
-    if (!pronto) {
+// lanterna: 0 = LED branco (GPIO 45), 1 = LED ultravioleta (GPIO 46); os dois acendem em nivel alto
+static void luz(int qual, int pct) {
+    static int pronto[2];
+    ledc_channel_t canal = qual ? LEDC_CHANNEL_1 : LEDC_CHANNEL_3;
+    if (!pronto[qual]) {
+        if (!pct) return; // nunca foi ligado: nao mexe no pino
         ledc_timer_config_t tm = {.speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = 10, .timer_num = LEDC_TIMER_1, .freq_hz = 1000};
-        ledc_channel_config_t ch = {.gpio_num = 46, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_1, .timer_sel = LEDC_TIMER_1};
+        ledc_channel_config_t ch = {.gpio_num = qual ? 46 : 45, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = canal, .timer_sel = LEDC_TIMER_1};
         if (ledc_timer_config(&tm) || ledc_channel_config(&ch)) return;
-        pronto = 1;
+        pronto[qual] = 1;
     }
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, pct * 1023 / 100);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, canal, pct * 1023 / 100);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, canal);
 }
+static void led46(int pct) { luz(1, pct); }
+static void led45(int pct) { luz(0, pct); }
 static virt_t v_diag, v_lista, v_soma;
 static char diag[4096], registros[1600];
 static void gerar_arquivos(void);
@@ -1535,57 +1541,30 @@ static void tela_atualizar(void) {
     }
     atualiza_parar();
 }
-// procura do LED branco: liga um pino livre de cada vez, em alto e depois em baixo
-static void tela_pinos(void) {
-    static const int pino[] = {38, 10, 1, 7, 39, 40, 41, 42, 45, 47, 48};
-    const int n = sizeof pino / sizeof *pino;
-    int i = 0, estado = 0; // 0 solto, 1 alto, 2 baixo
-    ret(0, 0, 240, 320, PRETO);
-    for (;;) {
-        barra();
-        cabecalho("ACHAR O LED");
-        linha_txt(70, BRANCO, "TESTE %d DE %d", i + 1, n);
-        linha_txt(100, VERDE, "PINO %d", pino[i]);
-        linha_txt(130, estado ? AMARELO : BRANCO, estado == 1 ? "LIGADO EM ALTO" : estado == 2 ? "LIGADO EM BAIXO" : "SOLTO");
-        linha_txt(180, BRANCO, "SE O LED BRANCO");
-        linha_txt(200, BRANCO, "ACENDER, ANOTE O");
-        linha_txt(220, BRANCO, "PINO E O ESTADO");
-        linha_txt(256, BRANCO, "OK: ALTO/BAIXO");
-        linha_txt(276, BRANCO, "DIREITA: PRÓXIMO");
-        linha_txt(296, BRANCO, "VOLTAR: SAIR");
-        int m;
-        { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
-        if (m == mapa[OK]) estado = (estado + 1) % 3;
-        else if (e(m, DIR)) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); i = (i + 1) % n; estado = 0; }
-        else if (e(m, ESQ)) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); i = (i + n - 1) % n; estado = 0; }
-        if (e(m, VOLTAR)) estado = 0;
-        if (estado) { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_level(pino[i], estado == 1); gpio_set_direction(pino[i], GPIO_MODE_OUTPUT); }
-        else { gpio_reset_pin(pino[i]); gpio_set_pull_mode(pino[i], GPIO_FLOATING); gpio_set_direction(pino[i], GPIO_MODE_INPUT); }
-        if (e(m, VOLTAR)) return;
-    }
-}
 static void tela_luz(void) {
     static const int niveis[] = {10, 30, 60, 100};
-    int ligado = 0, nivel = 0;
+    static int qual; // 0 branca, 1 ultravioleta
+    int ligado = 0, nivel = 1;
     ret(0, 0, 240, 320, PRETO);
     for (;;) {
         barra();
         cabecalho("LANTERNA");
-        linha_txt(100, ligado ? VERDE : BRANCO, ligado ? "LIGADA" : "DESLIGADA");
-        linha_txt(130, BRANCO, "FORÇA %d%%", niveis[nivel]);
-        linha_txt(170, VERMELHO, "NÃO OLHE DE PERTO");
-        linha_txt(224, BRANCO, "DIREITA: ACHAR LED");
-        linha_txt(248, BRANCO, "OK: LIGA/DESLIGA");
-        linha_txt(272, BRANCO, "CIMA/BAIXO: FORÇA");
+        linha_txt(70, VERDE, qual ? "LUZ ULTRAVIOLETA" : "LUZ BRANCA");
+        linha_txt(104, ligado ? AMARELO : BRANCO, ligado ? "LIGADA" : "DESLIGADA");
+        linha_txt(134, BRANCO, "FORÇA %d%%", niveis[nivel]);
+        linha_txt(180, VERMELHO, qual ? "NÃO OLHE PARA ELA" : "NÃO OLHE DE PERTO");
+        linha_txt(224, BRANCO, "OK: LIGA/DESLIGA");
+        linha_txt(248, BRANCO, "CIMA/BAIXO: FORÇA");
+        linha_txt(272, BRANCO, "ESQ/DIR: TROCA LUZ");
         linha_txt(296, BRANCO, "VOLTAR: SAIR");
         int m;
         { int t_ = 0; do { vTaskDelay(20); m = ler_tecla(); if (++t_ % 50 == 0) barra(); } while (!m); }
-        if (e(m, VOLTAR)) { led46(0); return; }
-        if (e(m, DIR)) { led46(0); ligado = 0; tela_pinos(); ret(0, 0, 240, 320, PRETO); continue; }
+        if (e(m, VOLTAR)) { luz(0, 0); luz(1, 0); return; }
+        if (e(m, DIR) || e(m, ESQ)) { luz(qual, 0); qual = !qual; }
         if (m == mapa[OK]) ligado = !ligado;
         if (m == mapa[CIMA] && nivel < 3) nivel++;
         if (m == mapa[BAIXO] && nivel > 0) nivel--;
-        led46(ligado ? niveis[nivel] : 0);
+        luz(qual, ligado ? niveis[nivel] : 0);
     }
 }
 static void ajuste_salvar(const char *nome, int v) {
